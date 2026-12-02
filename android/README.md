@@ -11,6 +11,21 @@ Native Kotlin/Jetpack Compose Android application, with EXIF/GPS metadata tags, 
 - Explicit Move: organizes each original image into **one** folder, without copy/ZIP/delete fallback.
 - Sharing: sends original URIs via Android share sheet and warns when payment screenshots may expose sensitive details.
 
+## Find people (preview)
+
+Import photos from the gallery or a folder, then open **People → Find people** from
+the results. Tap a person to filter the gallery, or give the group a searchable name.
+To correct a match, open the photo and tap **Remove match** next to the person.
+**Clear people results** discards all groups for the current import.
+
+Grouping runs offline on the imported photos. Names and groups are kept in memory
+for the current import and disappear when the app's process ends. Clear,
+front-facing faces work best. A photo can appear in more than one person's group.
+
+Android preview builds bundle an int8 SFace model with ONNX Runtime. Gradle downloads
+the pinned model and verifies its SHA-256 when building a profile with
+`peopleGrouping` enabled. The download is a build step. [OpenCV Zoo SFace model and license](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface)
+
 ## Privacy and reliability
 
 Bundled ML Kit models are processed on device, no broad media/storage or INTERNET permissions. The app cannot authenticate a payment and its estimated expense total is a convenience hint, **not** an accounting record.

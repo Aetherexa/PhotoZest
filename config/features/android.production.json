@@ -4,6 +4,7 @@
   "features": {
     "onDeviceRecognition": true,
     "screenshotOcr": false,
-    "originalFolderMoves": false
+    "originalFolderMoves": false,
+    "peopleGrouping": false
   }
 }

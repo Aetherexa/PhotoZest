@@ -17,6 +17,8 @@ class FeatureFlagTests(unittest.TestCase):
     def test_production_safety_defaults(self):
         self.assertFalse(ff.load("android", "production")["originalFolderMoves"])
         self.assertFalse(ff.load("android", "production")["screenshotOcr"])
+        self.assertFalse(ff.load("android", "production")["peopleGrouping"])
+        self.assertTrue(ff.load("android", "preview")["peopleGrouping"])
         self.assertFalse(ff.load("ios", "production")["albumOrganization"])
         self.assertFalse(ff.load("web", "production")["screenshotOcr"])
     def test_generated_source_represents_each_toggle(self):
