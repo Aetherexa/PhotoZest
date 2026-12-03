@@ -34,7 +34,7 @@ internal class YuNetFaceDetector(assets: AssetManager) : AutoCloseable {
             Canvas(bitmap).drawBitmap(image,
                 Rect(window.left, window.top, window.left + window.width, window.top + window.height),
                 RectF(0f, 0f, contentWidth.toFloat(), contentHeight.toFloat()), paint)
-            input.read(bitmap, contentWidth, contentHeight) < LOW_LIGHT
+            input.read(bitmap, contentWidth, contentHeight) < DIM_IMAGE_MEAN
         } finally {
             bitmap.recycle()
         }
@@ -98,7 +98,6 @@ internal class YuNetFaceDetector(assets: AssetManager) : AutoCloseable {
 
     private companion object {
         const val MAX_SIDE = 640
-        const val LOW_LIGHT = 68f
         const val MIN_CONFIDENCE = 0.74f
         const val MIN_FACE_PIXELS = 24f
         val strides = intArrayOf(8, 16, 32)

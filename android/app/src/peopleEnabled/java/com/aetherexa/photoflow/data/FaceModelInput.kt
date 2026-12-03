@@ -11,6 +11,8 @@ import java.nio.ByteOrder
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+internal const val DIM_IMAGE_MEAN = 68f
+
 internal fun openFaceSession(
     environment: OrtEnvironment, assets: AssetManager, assetName: String
 ): OrtSession = OrtSession.SessionOptions().use { options ->

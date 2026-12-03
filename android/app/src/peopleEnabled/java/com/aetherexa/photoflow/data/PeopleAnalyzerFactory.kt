@@ -107,11 +107,13 @@ private class SFaceModel(assets: AssetManager) : AutoCloseable {
         } finally {
             aligned.recycle()
         }
-        // SFace expects RGB in [0, 255]. Combine the original and mirrored view of the aligned face.
+        // SFace expects RGB in [0, 255]. Reserve a second pass for dim faces.
         val normal = normalizeFaceEmbedding(infer(mirror = false, brighten = false)) ?: return null
-        val mirrored = normalizeFaceEmbedding(infer(mirror = true, brighten = brightness < 68f))
-        if (mirrored != null) {
-            for (index in normal.indices) normal[index] += mirrored[index]
+        if (brightness < DIM_IMAGE_MEAN) {
+            val mirrored = normalizeFaceEmbedding(infer(mirror = true, brighten = true))
+            if (mirrored != null) {
+                for (index in normal.indices) normal[index] += mirrored[index]
+            }
         }
         return FaceEmbedding(normal, brightness)
     }
