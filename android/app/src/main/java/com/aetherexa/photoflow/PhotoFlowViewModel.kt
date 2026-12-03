@@ -1,6 +1,7 @@
 package com.aetherexa.photoflow
 
 import android.app.Application
+import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -11,6 +12,8 @@ import androidx.lifecycle.viewModelScope
 import com.aetherexa.photoflow.core.Category
 import com.aetherexa.photoflow.core.PhotoZestFeatureFlags
 import com.aetherexa.photoflow.core.CategoryEngine
+import com.aetherexa.photoflow.core.PeopleGrouper
+import com.aetherexa.photoflow.core.PersonGroup
 import com.aetherexa.photoflow.core.SmartTag
 import com.aetherexa.photoflow.core.ScreenshotSignals
 import com.aetherexa.photoflow.data.FolderScanner
@@ -22,9 +25,12 @@ import com.aetherexa.photoflow.data.GallerySelection
 import com.aetherexa.photoflow.data.GalleryOriginalResolver
 import com.aetherexa.photoflow.data.PhotoSource
 import com.aetherexa.photoflow.data.FolderLayout
+import com.aetherexa.photoflow.data.ZipExporter
+import com.aetherexa.photoflow.data.openPeopleAnalyzer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
@@ -32,7 +38,22 @@ import kotlinx.coroutines.NonCancellable
 enum class WorkflowPhase { IDLE, SCANNING, ANALYZING, LINKING, READY, MOVING, ERROR }
 enum class InputKind { FOLDER, GALLERY }
 
+internal sealed interface PeopleScan {
+    data object Idle : PeopleScan
+    data class Running(val completed: Int, val total: Int) : PeopleScan
+    data class Ready(val groups: List<PersonGroup>, val unreadable: Int) : PeopleScan
+    data object Failed : PeopleScan
+}
+
+internal sealed interface PeopleExport {
+    data object Idle : PeopleExport
+    data class Saving(val completed: Int, val total: Int) : PeopleExport
+    data class Saved(val count: Int) : PeopleExport
+    data class Failed(val message: String) : PeopleExport
+}
+
 class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
+    private val settings = app.getSharedPreferences("photozest_settings", Context.MODE_PRIVATE)
     val photos = mutableStateListOf<PhotoItem>()
         // Exposes categories and tags with observable replacement updates, not mutable item internals.
 
@@ -64,11 +85,22 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var outputFolder by mutableStateOf<Uri?>(null)
         private set
+    internal var peopleScan by mutableStateOf<PeopleScan>(PeopleScan.Idle)
+        private set
+    internal var autoGroupPeople by mutableStateOf(
+        PhotoZestFeatureFlags.peopleGrouping && settings.getBoolean("auto_group_people", true)
+    )
+        private set
+    internal var peopleExport by mutableStateOf<PeopleExport>(PeopleExport.Idle)
+        private set
+    private var pendingPeopleExport by mutableStateOf<List<PhotoItem>?>(null)
     private var task: Job? = null
+    private var peopleTask: Job? = null
     private val manualEdits = LocalTagEdits(app)
 
     val isBusy get() = phase in setOf(WorkflowPhase.SCANNING, WorkflowPhase.ANALYZING,
-        WorkflowPhase.LINKING, WorkflowPhase.MOVING)
+        WorkflowPhase.LINKING, WorkflowPhase.MOVING) || peopleScan is PeopleScan.Running ||
+        pendingPeopleExport != null || peopleExport is PeopleExport.Saving
 
     fun scan(uri: Uri, folderName: String) = startScan(folderName, uri, InputKind.FOLDER) {
         FolderScanner.scan(app, uri)
@@ -91,6 +123,8 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
             movedCount = 0
             moveFailures = emptyList()
             outputFolder = null
+            peopleScan = PeopleScan.Idle
+            peopleExport = PeopleExport.Idle
             photos.clear()
             processedCount = 0
             selectedCount = 0
@@ -152,6 +186,7 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
                 }
                 phase = WorkflowPhase.READY
                 message = "${photos.size} sorted • $failedCount skipped • Review your results"
+                if (autoGroupPeople) findPeople()
             } catch (_: CancellationException) {
                 phase = WorkflowPhase.IDLE
                 message = "Sorting canceled"
@@ -166,6 +201,108 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
         if (phase == WorkflowPhase.ANALYZING || phase == WorkflowPhase.SCANNING) {
             task?.cancel()
         }
+    }
+
+    internal fun setAutoGroupPeopleEnabled(enabled: Boolean) {
+        if (!PhotoZestFeatureFlags.peopleGrouping || isBusy) return
+        autoGroupPeople = enabled
+        settings.edit().putBoolean("auto_group_people", enabled).apply()
+    }
+
+    internal fun findPeople() {
+        if (!PhotoZestFeatureFlags.peopleGrouping || isBusy || peopleScan is PeopleScan.Ready) return
+        val inputs = photos.distinctBy { it.originUri }
+        if (inputs.isEmpty()) return
+        peopleScan = PeopleScan.Running(0, inputs.size)
+        peopleTask = viewModelScope.launch {
+            try {
+                peopleScan = withContext(Dispatchers.Default) {
+                    val grouper = PeopleGrouper()
+                    var unreadable = 0
+                    openPeopleAnalyzer(app.contentResolver, app.assets).use { analyzer ->
+                        for ((index, photo) in inputs.withIndex()) {
+                            val faces = analyzer.readFaces(photo.source.uri)
+                            if (faces == null) unreadable++ else grouper.addPhoto(photo.originUri.toString(), faces)
+                            withContext(Dispatchers.Main.immediate) {
+                                peopleScan = PeopleScan.Running(index + 1, inputs.size)
+                            }
+                        }
+                    }
+                    PeopleScan.Ready(grouper.groups { coroutineContext.ensureActive() }, unreadable)
+                }
+            } catch (_: CancellationException) {
+                peopleScan = PeopleScan.Idle
+            } catch (_: Exception) {
+                peopleScan = PeopleScan.Failed
+            } catch (_: LinkageError) {
+                peopleScan = PeopleScan.Failed
+            }
+        }
+    }
+
+    internal fun cancelPeopleScan() {
+        if (peopleScan is PeopleScan.Running) peopleTask?.cancel()
+    }
+
+    internal fun clearPeople() {
+        if (peopleScan !is PeopleScan.Running) peopleScan = PeopleScan.Idle
+    }
+
+    internal fun renamePerson(id: Int, name: String) {
+        if (isBusy) return
+        val current = peopleScan as? PeopleScan.Ready ?: return
+        val cleanName = name.trim().replace(Regex("\\s+"), " ").take(48)
+        peopleScan = current.copy(groups = current.groups.map { group ->
+            if (group.id == id) group.copy(name = cleanName) else group
+        })
+    }
+
+    internal fun removePersonMatch(id: Int, photoId: Uri) {
+        if (isBusy) return
+        val current = peopleScan as? PeopleScan.Ready ?: return
+        peopleScan = current.copy(groups = current.groups.mapNotNull { group ->
+            if (group.id != id) group else {
+                val photos = group.photos - photoId.toString()
+                if (photos.isEmpty()) null else group.copy(photos = photos)
+            }
+        })
+    }
+
+    internal fun preparePeopleExport(items: List<PhotoItem>): Boolean {
+        if (!PhotoZestFeatureFlags.peopleGrouping || isBusy || items.isEmpty()) return false
+        pendingPeopleExport = items.toList()
+        peopleExport = PeopleExport.Idle
+        return true
+    }
+
+    internal fun finishPeopleExport(output: Uri?) {
+        val items = pendingPeopleExport
+        pendingPeopleExport = null
+        if (output == null) return
+        if (items == null) {
+            // The process may have been recreated while the document picker was open.
+            viewModelScope.launch { ZipExporter.discardIncomplete(app.contentResolver, output) }
+            return
+        }
+        peopleExport = PeopleExport.Saving(0, items.size)
+        task = viewModelScope.launch {
+            try {
+                ZipExporter.exportOriginals(app.contentResolver, output, items) { completed ->
+                    withContext(Dispatchers.Main.immediate) {
+                        peopleExport = PeopleExport.Saving(completed, items.size)
+                    }
+                }
+                peopleExport = PeopleExport.Saved(items.size)
+            } catch (_: CancellationException) {
+                peopleExport = PeopleExport.Idle
+            } catch (error: Exception) {
+                peopleExport = PeopleExport.Failed(error.message ?: "Couldn't export the photos.")
+            }
+        }
+    }
+
+    internal fun cancelPeopleExport() {
+        if (peopleExport is PeopleExport.Saving) task?.cancel()
     }
 
     fun changeCategory(uri: Uri, category: Category) {

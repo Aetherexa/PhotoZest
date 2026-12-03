@@ -11,6 +11,29 @@ Native Kotlin/Jetpack Compose Android application, with EXIF/GPS metadata tags, 
 - Explicit Move: organizes each original image into **one** folder, without copy/ZIP/delete fallback.
 - Sharing: sends original URIs via Android share sheet and warns when payment screenshots may expose sensitive details.
 
+## People albums (preview)
+
+People are detected automatically on-device after a gallery or folder import.
+Open **People** in the results, tap a person to see their photos, and use **Edit name**
+to give the group a searchable name. To correct a match, open the photo and select
+**Remove match** next to the person.
+
+Choose **Combine people** to pick multiple people. **All selected** shows photos
+where everyone is together. **Any selected** shows photos of any selected person,
+with each photo listed once. Use **Share photos** or **Export ZIP** from the album
+to send or save the displayed originals.
+
+Names and groups last for the current import. Turn automatic detection off on the
+home screen to save that preference. The Android debug preview installs as **PhotoZest People Preview**.
+
+People scans use YuNet on the full photo and overlapping regions to retain small faces in wide shots.
+Block-quantized SFace compares aligned faces with a mirrored pass and shadow correction for dim crops.
+Clearer photos establish the reference faces for grouping. Faces in the same photo are handled
+together, and ambiguous matches stay in separate groups.
+
+Gradle verifies SHA-256 checksums for both pinned models when `peopleGrouping` is enabled.
+The models are bundled in the APK for offline use. [YuNet model and license](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet) · [SFace model and license](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_recognition_sface)
+
 ## Privacy and reliability
 
 Bundled ML Kit models are processed on device, no broad media/storage or INTERNET permissions. The app cannot authenticate a payment and its estimated expense total is a convenience hint, **not** an accounting record.

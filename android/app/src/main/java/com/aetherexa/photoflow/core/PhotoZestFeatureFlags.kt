@@ -5,4 +5,5 @@ object PhotoZestFeatureFlags {
     const val onDeviceRecognition = true
     const val screenshotOcr = true
     const val originalFolderMoves = true
+    const val peopleGrouping = true
 }

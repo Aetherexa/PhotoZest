@@ -1,2 +1,2 @@
-# R8 and AAPT use each library's consumer ProGuard rules automatically.
-# Avoid blanket keep rules; these would defeat dead-code elimination.
+# The optional ONNX Runtime AAR looks up its Java bindings by name from JNI.
+-keep class ai.onnxruntime.** { *; }

@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = {
-    "android": ("onDeviceRecognition", "screenshotOcr", "originalFolderMoves"),
+    "android": ("onDeviceRecognition", "screenshotOcr", "originalFolderMoves", "peopleGrouping"),
     "ios": ("onDeviceRecognition", "libraryScan", "albumOrganization"),
     "web": ("enhancedRecognition", "screenshotOcr", "smartCollections", "browserSharing", "folderImport"),
 }

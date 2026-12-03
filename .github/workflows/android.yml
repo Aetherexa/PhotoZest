@@ -40,7 +40,7 @@ concurrency:
 
 jobs:
   verify:
-    name: Android production-profile unit tests + ABI APK
+    name: Android unit tests and ABI APKs
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +71,17 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: photozest-android-verified-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
+      - name: Select Android preview features
+        run: python3 scripts/feature_flags.py --platform android --profile preview
+      - name: Build and test Android preview
+        working-directory: android
+        run: gradle --no-daemon :app:testDebugUnitTest :app:assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: photozest-android-preview-${{ github.sha }}
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
           retention-days: 14

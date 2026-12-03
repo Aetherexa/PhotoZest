@@ -3,7 +3,8 @@
 | Capability | Android | iOS preview | Browser |
 |---|---|---|---|
 | Source photos | Android gallery/folder (SAF) | User-selected PhotosPicker or authorized PhotoKit library | Local File input or folder selection |
-| Face/group and scene recognition | ML Kit on-device | Apple Vision on-device | Browser model inference (optional model downloads) |
+| Face/person detection and scene classification | ML Kit on-device | Apple Vision on-device | Browser model inference (optional model downloads) |
+| Group photos by person | On-device People scan (preview) | — | — |
 | Needs review for ambiguous labels | Yes | Yes | Yes |
 | Metadata | EXIF reader | Date available for authorized library scan | EXIF reader |
 | OCR | Native screenshot text recognition | Native Vision implementation staged behind no-entitlement guard | Optional browser Tesseract OCR |
