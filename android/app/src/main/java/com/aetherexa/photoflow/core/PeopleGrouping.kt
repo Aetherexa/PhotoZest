@@ -15,6 +15,23 @@ internal data class PersonGroup(
     val label get() = name.ifBlank { "Person $id" }
 }
 
+internal enum class PeopleMatchMode { ALL, ANY }
+
+internal fun matchingPeoplePhotoIds(
+    groups: List<PersonGroup>,
+    selectedIds: Set<Int>,
+    mode: PeopleMatchMode
+): Set<String> {
+    if (selectedIds.isEmpty()) return emptySet()
+    val memberships = groups.filter { it.id in selectedIds }.map { it.photos.keys }
+    // A removed group must never silently broaden a selection.
+    if (memberships.size != selectedIds.size) return emptySet()
+    return when (mode) {
+        PeopleMatchMode.ALL -> memberships.reduce { common, photos -> common intersect photos }
+        PeopleMatchMode.ANY -> buildSet { memberships.forEach { addAll(it) } }
+    }
+}
+
 /** Accumulates face embeddings during a single scan and emits only group membership. */
 internal class PeopleGrouper {
     private class Cluster {
@@ -51,7 +68,6 @@ internal class PeopleGrouper {
     }
 
     fun groups(): List<PersonGroup> = clusters
-        .filter { it.photos.size > 1 }
         .sortedByDescending { it.photos.size }
         .mapIndexed { index, cluster -> PersonGroup(index + 1, cluster.photos.toMap()) }
 

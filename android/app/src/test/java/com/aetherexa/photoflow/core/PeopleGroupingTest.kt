@@ -40,7 +40,9 @@ class PeopleGroupingTest {
         grouper.addPhoto("group", listOf(face(0.0, left), face(55.0, right)))
         grouper.addPhoto("ambiguous", listOf(face(27.5)))
 
-        assertTrue(grouper.groups().isEmpty())
+        val groups = grouper.groups()
+        assertEquals(3, groups.size)
+        assertTrue(groups.all { it.photos.size == 1 })
     }
 
     @Test
@@ -50,17 +52,50 @@ class PeopleGroupingTest {
         grouper.addPhoto("second", listOf(face(38.0)))
         grouper.addPhoto("third", listOf(face(76.0)))
 
-        assertEquals(setOf("first", "second"), grouper.groups().single().photos.keys)
+        assertEquals(listOf(setOf("first", "second"), setOf("third")),
+            grouper.groups().map { it.photos.keys })
     }
 
     @Test
-    fun invalidVectorsAndOneOffFacesDoNotCreateGroups() {
+    fun singlePhotoFacesAreListedAndInvalidVectorsAreIgnored() {
         val grouper = PeopleGrouper()
         grouper.addPhoto("first", listOf(face(0.0), FaceCandidate(left, FloatArray(128))))
         grouper.addPhoto("second", listOf(face(180.0), FaceCandidate(right, floatArrayOf(10f))))
         grouper.addPhoto("third", listOf(FaceCandidate(right, FloatArray(128) { Float.NaN })))
 
-        assertTrue(grouper.groups().isEmpty())
+        assertEquals(listOf(setOf("first"), setOf("second")), grouper.groups().map { it.photos.keys })
+    }
+
+    @Test
+    fun albumForOnePersonFindsOnlyTheirPhotos() {
+        val people = listOf(PersonGroup(1, mapOf("portrait" to left, "together" to left)),
+            PersonGroup(2, mapOf("other" to right, "together" to right)))
+
+        assertEquals(setOf("portrait", "together"),
+            matchingPeoplePhotoIds(people, setOf(1), PeopleMatchMode.ALL))
+    }
+
+    @Test
+    fun combinationOffersIntersectionAndDeduplicatedUnion() {
+        val people = listOf(
+            PersonGroup(1, mapOf("first" to left, "together" to left)),
+            PersonGroup(2, mapOf("second" to right, "together" to right)),
+            PersonGroup(3, mapOf("unrelated" to right, "first" to right))
+        )
+        assertEquals(setOf("together"), matchingPeoplePhotoIds(people, setOf(1, 2), PeopleMatchMode.ALL))
+        assertEquals(setOf("first", "second", "together"),
+            matchingPeoplePhotoIds(people, setOf(1, 2), PeopleMatchMode.ANY))
+        assertTrue(matchingPeoplePhotoIds(people, setOf(2, 3), PeopleMatchMode.ALL).isEmpty())
+    }
+
+    @Test
+    fun emptyOrRemovedSelectionDoesNotFallBackToOtherPhotos() {
+        val people = listOf(PersonGroup(1, mapOf("portrait" to left)))
+
+        for (mode in PeopleMatchMode.entries) {
+            assertTrue(matchingPeoplePhotoIds(people, emptySet(), mode).isEmpty())
+            assertTrue(matchingPeoplePhotoIds(people, setOf(1, 2), mode).isEmpty())
+        }
     }
 
     @Test

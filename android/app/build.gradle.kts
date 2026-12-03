@@ -25,6 +25,7 @@ android {
         targetSdk = 36
         versionCode = 8
         versionName = "0.8.0"
+        manifestPlaceholders["appLabel"] = "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -39,6 +40,10 @@ android {
     }
     buildTypes {
         debug {
+            if (peopleGrouping) {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["appLabel"] = "@string/app_name_preview"
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

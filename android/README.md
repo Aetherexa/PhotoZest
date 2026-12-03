@@ -11,16 +11,20 @@ Native Kotlin/Jetpack Compose Android application, with EXIF/GPS metadata tags, 
 - Explicit Move: organizes each original image into **one** folder, without copy/ZIP/delete fallback.
 - Sharing: sends original URIs via Android share sheet and warns when payment screenshots may expose sensitive details.
 
-## Find people (preview)
+## People albums (preview)
 
-Import photos from the gallery or a folder, then open **People → Find people** from
-the results. Tap a person to filter the gallery, or give the group a searchable name.
-To correct a match, open the photo and tap **Remove match** next to the person.
-**Clear people results** discards all groups for the current import.
+People are detected automatically on-device after a gallery or folder import.
+Open **People** in the results, tap a person to see their photos, and use **Edit name**
+to give the group a searchable name. To correct a match, open the photo and select
+**Remove match** next to the person.
 
-Grouping runs offline on the imported photos. Names and groups are kept in memory
-for the current import and disappear when the app's process ends. Clear,
-front-facing faces work best. A photo can appear in more than one person's group.
+Choose **Combine people** to pick multiple people. **All selected** shows photos
+where everyone is together. **Any selected** shows photos of any selected person,
+with each photo listed once. Use **Share photos** or **Export ZIP** from the album
+to send or save the displayed originals.
+
+Names and groups last for the current import. Turn automatic detection off on the
+home screen to save that preference. The Android debug preview installs as **PhotoZest Preview**.
 
 Android preview builds bundle an int8 SFace model with ONNX Runtime. Gradle downloads
 the pinned model and verifies its SHA-256 when building a profile with
