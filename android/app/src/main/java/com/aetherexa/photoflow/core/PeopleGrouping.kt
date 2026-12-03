@@ -5,7 +5,7 @@ import kotlin.math.sqrt
 /** Face rectangle relative to the orientation-corrected photo. */
 internal data class FaceRegion(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-internal data class FaceCandidate(val region: FaceRegion, val embedding: FloatArray)
+internal data class FaceCandidate(val region: FaceRegion, val embedding: FloatArray, val quality: Float = 1f)
 
 internal data class PersonGroup(
     val id: Int,
@@ -34,65 +34,119 @@ internal fun matchingPeoplePhotoIds(
 
 /** Accumulates face embeddings during a single scan and emits only group membership. */
 internal class PeopleGrouper {
+    private data class Sample(val region: FaceRegion, val vector: FloatArray, val quality: Float)
+    private data class Proposal(val sample: Sample, val cluster: Cluster?, val similarity: Float)
+
     private class Cluster {
         val photos = linkedMapOf<String, FaceRegion>()
-        val embeddings = mutableListOf<FloatArray>()
+        val anchors = mutableListOf<Sample>()
     }
 
-    private val clusters = mutableListOf<Cluster>()
+    private val samplesByPhoto = LinkedHashMap<String, List<Sample>>()
 
     fun addPhoto(photoId: String, faces: List<FaceCandidate>) {
-        for (face in faces) {
-            val vector = normalize(face.embedding) ?: continue
-            var best: Cluster? = null
-            var bestScore = MIN_SIMILARITY - MIN_LEAD
-            var runnerUp = bestScore
-            for (cluster in clusters) {
-                val score = similarityToGroup(vector, cluster)
-                if (score > bestScore) {
-                    runnerUp = bestScore
-                    bestScore = score
-                    best = cluster
-                } else if (score > runnerUp) {
-                    runnerUp = score
+        val examples = faces.mapNotNull { face ->
+            val vector = normalizeFaceEmbedding(face.embedding)
+            if (vector == null || !face.quality.isFinite()) null
+            else Sample(face.region, vector, face.quality.coerceIn(0f, 1f))
+        }
+        if (examples.isNotEmpty()) samplesByPhoto[photoId] = examples
+    }
+
+    fun groups(checkActive: () -> Unit = {}): List<PersonGroup> {
+        val clusters = mutableListOf<Cluster>()
+        // Establish identities from clearer photos before attaching distant or dim faces.
+        val ordered = samplesByPhoto.entries.sortedWith(
+            compareByDescending<Map.Entry<String, List<Sample>>> { photo ->
+                photo.value.sumOf { it.quality.toDouble() } / photo.value.size
+            }.thenByDescending { it.value.size }.thenBy { it.key }
+        )
+        for ((photoId, faces) in ordered) {
+            checkActive()
+            // Evaluate a photo together so two of its faces cannot claim the same person group.
+            val proposals = faces.sortedByDescending { it.quality }.map { sample ->
+                checkActive()
+                bestMatch(sample, clusters)
+            }
+            val contenders = proposals.filter { it.cluster != null }.groupBy { it.cluster }
+            for (proposal in proposals) {
+                val assigned = proposal.cluster?.takeIf { group ->
+                    contenders.getValue(group).none {
+                        it !== proposal && proposal.similarity - it.similarity < MIN_LEAD
+                    }
                 }
+                val group = assigned ?: Cluster().also(clusters::add)
+                group.photos[photoId] = proposal.sample.region
+                rememberAnchor(group, proposal.sample, proposal.similarity)
             }
-            val match = best?.takeIf {
-                bestScore >= MIN_SIMILARITY && bestScore - runnerUp >= MIN_LEAD &&
-                    photoId !in it.photos
-            }
-            val cluster = match ?: Cluster().also(clusters::add)
-            cluster.photos[photoId] = face.region
-            cluster.embeddings.add(vector)
         }
+        return clusters.sortedByDescending { it.photos.size }
+            .mapIndexed { index, cluster -> PersonGroup(index + 1, cluster.photos.toMap()) }
     }
 
-    fun groups(): List<PersonGroup> = clusters
-        .sortedByDescending { it.photos.size }
-        .mapIndexed { index, cluster -> PersonGroup(index + 1, cluster.photos.toMap()) }
-
-    // Require a match against every member to prevent an intermediate face from bridging identities.
-    private fun similarityToGroup(vector: FloatArray, cluster: Cluster): Float {
-        var lowest = 1f
-        for (member in cluster.embeddings) {
-            var score = 0f
-            for (index in vector.indices) score += vector[index] * member[index]
-            lowest = minOf(lowest, score)
-            if (lowest < MIN_SIMILARITY - MIN_LEAD) break
+    private fun bestMatch(sample: Sample, clusters: List<Cluster>): Proposal {
+        var best: Cluster? = null
+        var bestScore = -1f
+        var runnerUp = -1f
+        var eligible = false
+        for (cluster in clusters) {
+            var strongest = -1f
+            var second = -1f
+            var weakest = 1f
+            for (anchor in cluster.anchors) {
+                val score = cosine(sample.vector, anchor.vector)
+                if (score > strongest) {
+                    second = strongest
+                    strongest = score
+                } else if (score > second) {
+                    second = score
+                }
+                weakest = minOf(weakest, score)
+            }
+            val multiple = cluster.anchors.size > 1
+            val ranking = if (multiple) 0.85f * strongest + 0.15f * second else strongest
+            if (ranking > bestScore) {
+                runnerUp = bestScore
+                bestScore = ranking
+                best = cluster
+                eligible = strongest >= 0.45f && weakest >= 0.29f ||
+                    multiple && strongest >= 0.42f && second >= 0.38f && weakest >= 0.23f
+            } else if (ranking > runnerUp) {
+                runnerUp = ranking
+            }
         }
-        return lowest
+        return Proposal(sample, best.takeIf { eligible && bestScore - runnerUp >= MIN_LEAD }, bestScore)
     }
 
-    private fun normalize(embedding: FloatArray): FloatArray? {
-        if (embedding.size != EMBEDDING_SIZE) return null
-        val length = sqrt(embedding.sumOf { it.toDouble() * it })
-        if (!length.isFinite() || length <= 0) return null
-        return FloatArray(embedding.size) { (embedding[it] / length).toFloat() }
+    private fun rememberAnchor(cluster: Cluster, sample: Sample, similarity: Float) {
+        val anchors = cluster.anchors
+        if (anchors.isEmpty()) {
+            anchors.add(sample)
+            return
+        }
+        // Dim and distant faces can join a group without becoming its reference photos.
+        if (similarity < 0.50f || sample.quality < anchors.first().quality - 0.18f ||
+            anchors.any { cosine(it.vector, sample.vector) > 0.94f }) return
+        anchors.add(sample)
+        anchors.sortByDescending { it.quality }
+        if (anchors.size > MAX_ANCHORS) anchors.removeAt(anchors.lastIndex)
+    }
+
+    private fun cosine(first: FloatArray, second: FloatArray): Float {
+        var dot = 0f
+        for (index in first.indices) dot += first[index] * second[index]
+        return dot
     }
 
     private companion object {
-        const val EMBEDDING_SIZE = 128
-        const val MIN_SIMILARITY = 0.45f
-        const val MIN_LEAD = 0.05f
+        const val MIN_LEAD = 0.045f
+        const val MAX_ANCHORS = 5
     }
+}
+
+internal fun normalizeFaceEmbedding(embedding: FloatArray): FloatArray? {
+    if (embedding.size != 128) return null
+    val length = sqrt(embedding.sumOf { it.toDouble() * it })
+    if (!length.isFinite() || length <= 0) return null
+    return FloatArray(embedding.size) { (embedding[it] / length).toFloat() }
 }

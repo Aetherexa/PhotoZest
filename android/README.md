@@ -24,11 +24,15 @@ with each photo listed once. Use **Share photos** or **Export ZIP** from the alb
 to send or save the displayed originals.
 
 Names and groups last for the current import. Turn automatic detection off on the
-home screen to save that preference. The Android debug preview installs as **PhotoZest Preview**.
+home screen to save that preference. The Android debug preview installs as **PhotoZest People Preview**.
 
-Android preview builds bundle an int8 SFace model with ONNX Runtime. Gradle downloads
-the pinned model and verifies its SHA-256 when building a profile with
-`peopleGrouping` enabled. The download is a build step. [OpenCV Zoo SFace model and license](https://github.com/opencv/opencv_zoo/tree/48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface)
+People scans use YuNet on the full photo and overlapping regions to retain small faces in wide shots.
+Block-quantized SFace compares aligned faces with a mirrored pass and shadow correction for dim crops.
+Clearer photos establish the reference faces for grouping. Faces in the same photo are handled
+together, and ambiguous matches stay in separate groups.
+
+Gradle verifies SHA-256 checksums for both pinned models when `peopleGrouping` is enabled.
+The models are bundled in the APK for offline use. [YuNet model and license](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_detection_yunet) · [SFace model and license](https://github.com/opencv/opencv_zoo/tree/47534e27c9851bb1128ccc0102f1145e27f23f98/models/face_recognition_sface)
 
 ## Privacy and reliability
 

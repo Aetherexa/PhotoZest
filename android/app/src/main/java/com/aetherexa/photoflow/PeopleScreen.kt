@@ -193,7 +193,8 @@ internal fun PeopleScreen(
                 }
                 is PeopleScan.Running -> {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("Finding people on this device · ${scan.completed} of ${scan.total} photos")
+                        Text(if (scan.completed == scan.total) "Matching people across photos…"
+                            else "Finding people on this device · ${scan.completed} of ${scan.total} photos")
                         LinearProgressIndicator(progress = { scan.completed.toFloat() / scan.total },
                             modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = vm::cancelPeopleScan) { Text("Cancel scan") }

@@ -41,7 +41,7 @@ android {
     buildTypes {
         debug {
             if (peopleGrouping) {
-                applicationIdSuffix = ".preview"
+                applicationIdSuffix = ".peoplepreview"
                 manifestPlaceholders["appLabel"] = "@string/app_name_preview"
             }
             isMinifyEnabled = true
@@ -96,37 +96,45 @@ dependencies {
 }
 
 if (peopleGrouping) {
-    val prepareFaceModel = tasks.register<PrepareFaceModel>("prepareFaceModel") {
-        modelUrl.set(
-            "https://media.githubusercontent.com/media/opencv/opencv_zoo/" +
-                "48b10fa505aeb51fbd127fc60a5c660040e823b7/models/face_recognition_sface/" +
-                "face_recognition_sface_2021dec_int8.onnx"
-        )
-        sha256.set("2b0e941e6f16cc048c20aee0c8e31f569118f65d702914540f7bfdc14048d78a")
-        outputDirectory.set(layout.buildDirectory.dir("generated/assets/people"))
+    val zoo = "https://media.githubusercontent.com/media/opencv/opencv_zoo/" +
+        "47534e27c9851bb1128ccc0102f1145e27f23f98/models"
+    val prepareFaceModels = tasks.register<PrepareFaceModels>("prepareFaceModels") {
+        modelUrls.set(mapOf(
+            "yunet.onnx" to "$zoo/face_detection_yunet/face_detection_yunet_2026may.onnx",
+            "sface-block.onnx" to "$zoo/face_recognition_sface/face_recognition_sface_2021dec_int8bq.onnx"
+        ))
+        checksums.set(mapOf(
+            "yunet.onnx" to "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+            "sface-block.onnx" to "fb143eea07838aa532d1c95df5f69899974ea0140e1fba05e94204be13ed74ee"
+        ))
+        outputDirectory.set(layout.buildDirectory.dir("generated/assets/peopleModels"))
     }
     androidComponents.onVariants { variant ->
-        variant.sources.assets?.addGeneratedSourceDirectory(prepareFaceModel, PrepareFaceModel::outputDirectory)
+        variant.sources.assets?.addGeneratedSourceDirectory(prepareFaceModels, PrepareFaceModels::outputDirectory)
     }
 }
 
-abstract class PrepareFaceModel : DefaultTask() {
-    @get:Input abstract val modelUrl: Property<String>
-    @get:Input abstract val sha256: Property<String>
+abstract class PrepareFaceModels : DefaultTask() {
+    @get:Input abstract val modelUrls: MapProperty<String, String>
+    @get:Input abstract val checksums: MapProperty<String, String>
     @get:OutputDirectory abstract val outputDirectory: DirectoryProperty
 
     @TaskAction
-    fun downloadModel() {
-        val connection = URI.create(modelUrl.get()).toURL().openConnection().apply {
-            connectTimeout = 20_000
-            readTimeout = 60_000
-        }
-        val bytes = connection.getInputStream().use { it.readNBytes(9_896_934) }
-        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            .joinToString("") { "%02x".format(it) }
-        check(digest == sha256.get()) { "SFace download failed its SHA-256 check" }
+    fun downloadModels() {
         val directory = outputDirectory.get().asFile
         directory.mkdirs()
-        directory.resolve("sface-int8.onnx").writeBytes(bytes)
+        for ((filename, url) in modelUrls.get()) {
+            val connection = URI.create(url).toURL().openConnection().apply {
+                connectTimeout = 20_000
+                readTimeout = 60_000
+            }
+            val bytes = connection.getInputStream().use { it.readNBytes(12_000_001) }
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+                .joinToString("") { "%02x".format(it) }
+            check(digest == checksums.get().getValue(filename)) {
+                "$filename download failed its SHA-256 check"
+            }
+            directory.resolve(filename).writeBytes(bytes)
+        }
     }
 }

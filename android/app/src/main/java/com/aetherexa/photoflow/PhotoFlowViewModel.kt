@@ -30,6 +30,7 @@ import com.aetherexa.photoflow.data.openPeopleAnalyzer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.NonCancellable
@@ -227,7 +228,7 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
                             }
                         }
                     }
-                    PeopleScan.Ready(grouper.groups(), unreadable)
+                    PeopleScan.Ready(grouper.groups { coroutineContext.ensureActive() }, unreadable)
                 }
             } catch (_: CancellationException) {
                 peopleScan = PeopleScan.Idle

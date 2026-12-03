@@ -57,6 +57,32 @@ class PeopleGroupingTest {
     }
 
     @Test
+    fun distantFacesCanJoinTheSameClearReferenceInEitherImportOrder() {
+        val photos = listOf(
+            "dim" to listOf(face(-58.0, quality = 0.36f)),
+            "distant" to listOf(face(58.0, quality = 0.40f)),
+            "clear" to listOf(face(0.0))
+        )
+        val original = PeopleGrouper()
+        val reversed = PeopleGrouper()
+        photos.forEach { (id, faces) -> original.addPhoto(id, faces) }
+        photos.asReversed().forEach { (id, faces) -> reversed.addPhoto(id, faces) }
+
+        assertEquals(setOf("clear", "distant", "dim"), original.groups().single().photos.keys)
+        assertEquals(original.groups(), reversed.groups())
+    }
+
+    @Test
+    fun similarlyScoredFacesInOneGroupShotDoNotClaimASharedReference() {
+        val grouper = PeopleGrouper()
+        grouper.addPhoto("portrait", listOf(face(0.0)))
+        grouper.addPhoto("group", listOf(face(18.0, left, 0.50f), face(-18.0, right, 0.50f)))
+
+        assertEquals(3, grouper.groups().size)
+        assertTrue(grouper.groups().none { "portrait" in it.photos && "group" in it.photos })
+    }
+
+    @Test
     fun singlePhotoFacesAreListedAndInvalidVectorsAreIgnored() {
         val grouper = PeopleGrouper()
         grouper.addPhoto("first", listOf(face(0.0), FaceCandidate(left, FloatArray(128))))
@@ -115,11 +141,11 @@ class PeopleGroupingTest {
         assertNull(FaceAlignment.fit(List(5) { FacePoint(120.0, 60.0) }))
     }
 
-    private fun face(degrees: Double, region: FaceRegion = left): FaceCandidate {
+    private fun face(degrees: Double, region: FaceRegion = left, quality: Float = 1f): FaceCandidate {
         val radians = Math.toRadians(degrees)
         val vector = FloatArray(128)
         vector[0] = (10 * cos(radians)).toFloat()
         vector[1] = (10 * sin(radians)).toFloat()
-        return FaceCandidate(region, vector)
+        return FaceCandidate(region, vector, quality)
     }
 }
