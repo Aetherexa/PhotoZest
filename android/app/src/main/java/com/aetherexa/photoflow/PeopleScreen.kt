@@ -372,14 +372,14 @@ private fun AlbumActions(
 private fun photoCount(count: Int) = if (count == 1) "1 photo" else "$count photos"
 
 @Composable
-private fun FaceCover(uri: Uri?, region: FaceRegion) {
+internal fun FaceCover(uri: Uri?, region: FaceRegion, size: androidx.compose.ui.unit.Dp = 56.dp) {
     val resolver = LocalContext.current.contentResolver
     val bitmap by key(uri) {
         produceState<Bitmap?>(null, uri) {
             value = uri?.let { Thumbnails.get(resolver, it) }
         }
     }
-    Box(Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer)) {
+    Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer)) {
         bitmap?.let { photo ->
             val left = (region.left * photo.width).roundToInt().coerceIn(0, photo.width - 1)
             val top = (region.top * photo.height).roundToInt().coerceIn(0, photo.height - 1)

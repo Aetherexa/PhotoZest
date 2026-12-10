@@ -15,6 +15,14 @@ val peopleGrouping = providers.fileContents(
     flag.groupValues[1].toBooleanStrict()
 }.get()
 
+val libraryGallery = providers.fileContents(
+    layout.projectDirectory.file("src/main/java/com/aetherexa/photoflow/core/PhotoZestFeatureFlags.kt")
+).asText.map { source ->
+    val flag = Regex("""(?m)^    const val libraryGallery = (true|false)$""").find(source)
+        ?: error("Generate the Android feature flags before building")
+    flag.groupValues[1].toBooleanStrict()
+}.get()
+
 // Opt-in local side-by-side preview for a fresh debug signing key.
 val performancePreview = providers.gradleProperty("performancePreview")
     .map(String::toBooleanStrict).orElse(false).get()
@@ -44,7 +52,11 @@ android {
     }
     buildTypes {
         debug {
-            if (peopleGrouping) {
+            if (libraryGallery) {
+                applicationIdSuffix = ".gallerypreview"
+                manifestPlaceholders["appLabel"] = "@string/app_name_gallery_preview"
+                versionNameSuffix = "-gallery-preview"
+            } else if (peopleGrouping) {
                 applicationIdSuffix = if (performancePreview) ".perfpreview" else ".peoplepreview"
                 manifestPlaceholders["appLabel"] = if (performancePreview)
                     "@string/app_name_performance_preview" else "@string/app_name_preview"
@@ -69,6 +81,10 @@ android {
     sourceSets.getByName("main") {
         java.srcDir(if (peopleGrouping) "src/peopleEnabled/java" else "src/peopleDisabled/java")
         if (peopleGrouping) assets.srcDir("src/peopleEnabled/assets")
+    }
+    if (libraryGallery) {
+        sourceSets.getByName("debug").manifest.srcFile("src/galleryEnabled/AndroidManifest.xml")
+        sourceSets.getByName("release").manifest.srcFile("src/galleryEnabled/AndroidManifest.xml")
     }
     packaging {
         resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" }

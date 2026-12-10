@@ -21,6 +21,16 @@ class FeatureFlagTests(unittest.TestCase):
         self.assertTrue(ff.load("android", "preview")["peopleGrouping"])
         self.assertFalse(ff.load("ios", "production")["albumOrganization"])
         self.assertFalse(ff.load("web", "production")["screenshotOcr"])
+    def test_gallery_permission_boundary(self):
+        self.assertTrue(ff.load("android", "preview")["libraryGallery"])
+        self.assertFalse(ff.load("android", "production")["libraryGallery"])
+        root = ff.ROOT / "android/app"
+        self.assertNotIn('android.permission.READ_MEDIA_IMAGES', (root / "src/main/AndroidManifest.xml").read_text())
+        overlay = (root / "src/galleryEnabled/AndroidManifest.xml").read_text()
+        self.assertIn('android.permission.READ_MEDIA_IMAGES', overlay)
+        self.assertIn('android.permission.READ_MEDIA_VISUAL_USER_SELECTED', overlay)
+        self.assertNotIn('android.permission.READ_MEDIA_VIDEO', overlay)
+        self.assertNotIn('android.permission.WRITE_EXTERNAL_STORAGE', overlay)
     def test_generated_source_represents_each_toggle(self):
         for platform in ff.SCHEMA:
             flags = ff.load(platform, "production")

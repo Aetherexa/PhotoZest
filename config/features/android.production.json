@@ -5,6 +5,7 @@
     "onDeviceRecognition": true,
     "screenshotOcr": false,
     "originalFolderMoves": false,
-    "peopleGrouping": false
+    "peopleGrouping": false,
+    "libraryGallery": false
   }
 }

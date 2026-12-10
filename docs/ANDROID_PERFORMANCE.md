@@ -47,7 +47,7 @@ java scripts/benchmarks/ZipCompressionCheck.java
 
 ## Build and device acceptance
 
-For a fresh debug signing key, build the optional side-by-side preview, without changing production or the standard People preview package:
+At the performance baseline (commit 3905cf7), build the optional side-by-side preview as below. The current gallery-first preview is documented in [ANDROID_GALLERY.md](ANDROID_GALLERY.md) and has its own package identity.
 
 ```sh
 python3 scripts/feature_flags.py --platform android --profile preview

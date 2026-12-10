@@ -136,7 +136,7 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Lavender, onPrimary = Color.White, background = Background,
                 surface = CardWhite, onSurface = Ink, onBackground = Ink
-            )) { PhotoFlowScreen() }
+            )) { PhotoZestShell() }
         }
     }
 }
@@ -159,7 +159,7 @@ private fun HomeShortcut(icon: String, title: String, enabled: Boolean, onClick:
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
+internal fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
     val context = LocalContext.current
     var filter by rememberSaveable { mutableStateOf("All") }
     var placeFilter by rememberSaveable { mutableStateOf("All places") }

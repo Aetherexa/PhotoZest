@@ -24,6 +24,7 @@ import com.aetherexa.photoflow.core.SmartTag
 import com.aetherexa.photoflow.data.FolderScanner
 import com.aetherexa.photoflow.data.PhotoItem
 import com.aetherexa.photoflow.data.VisionAnalyzer
+import com.aetherexa.photoflow.data.VisionWorkGate
 import com.aetherexa.photoflow.data.FolderMover
 import com.aetherexa.photoflow.data.LocalTagEdits
 import com.aetherexa.photoflow.data.GallerySelection
@@ -178,7 +179,7 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
                 message = if (inlinePeople) "Sorting photos and finding people locally…"
                     else "Analyzing locally on your device"
                 if (inlinePeople) peopleScan = PeopleScan.Running(0, sources.size)
-                val results = analyzeSources(sources, useAI, useOCR, inlinePeople)
+                val results = VisionWorkGate.run { analyzeSources(sources, useAI, useOCR, inlinePeople) }
                 Snapshot.withMutableSnapshot {
                     peopleScan = results
                     phase = WorkflowPhase.READY
@@ -313,7 +314,7 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
         peopleScan = PeopleScan.Running(0, inputs.size)
         peopleTask = viewModelScope.launch {
             try {
-                peopleScan = withContext(Dispatchers.Default) {
+                peopleScan = VisionWorkGate.run { withContext(Dispatchers.Default) {
                     val grouper = PeopleGrouper()
                     var unreadable = 0
                     val cadence = ScanCadence(inputs.size)
@@ -330,7 +331,7 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
                         }
                     }
                     PeopleScan.Ready(grouper.groups { coroutineContext.ensureActive() }, unreadable)
-                }
+                } }
             } catch (_: CancellationException) {
                 peopleScan = PeopleScan.Idle
             } catch (_: Exception) {

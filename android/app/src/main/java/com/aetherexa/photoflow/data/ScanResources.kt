@@ -29,3 +29,12 @@ internal suspend fun <T> finishNativeRead(work: suspend () -> T): T {
     coroutineContext.ensureActive()
     return result
 }
+
+/** Keep the manual import and library index from loading competing native model sessions. */
+internal object VisionWorkGate {
+    private val lock = kotlinx.coroutines.sync.Mutex()
+    suspend fun <T> run(block: suspend () -> T): T {
+        lock.lock()
+        try { return block() } finally { lock.unlock() }
+    }
+}
