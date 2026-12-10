@@ -4,6 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -14,13 +15,14 @@ import kotlin.coroutines.coroutineContext
 object GallerySelection {
     const val MAX_PICKED = 100
 
-    suspend fun read(resolver: ContentResolver, uris: List<Uri>): List<PhotoSource> =
+    suspend fun read(resolver: ContentResolver, uris: List<Uri>): SourceBatch =
         withContext(Dispatchers.IO) {
-            uris.distinct().take(MAX_PICKED).mapNotNull { uri ->
+            val unique = uris.distinct()
+            val sources = unique.take(MAX_PICKED).map { uri ->
                 coroutineContext.ensureActive()
+                var filename: String? = null
+                var bytes = -1L
                 try {
-                    var filename: String? = null
-                    var bytes = -1L
                     resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
                         null, null, null)?.use { cursor ->
                         if (cursor.moveToFirst()) {
@@ -32,12 +34,17 @@ object GallerySelection {
                                 bytes = cursor.getLong(sizeIndex)
                         }
                     }
-                    // No source parent: user-selected gallery URIs must never go to FolderMover directly.
-                    PhotoSource(uri, Uri.EMPTY, filename?.takeIf { it.isNotBlank() }
-                        ?: uri.lastPathSegment.orEmpty().takeLast(55).ifBlank { "Image" }, bytes)
-                } catch (_: Exception) { null }
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    // Missing metadata does not imply that the selected image is unreadable.
+                }
+                PhotoSource(uri, Uri.EMPTY, filename?.takeIf { it.isNotBlank() }
+                    ?: uri.lastPathSegment.orEmpty().takeLast(55).ifBlank { "Image" }, bytes)
             }
+            SourceBatch(sources, limitReached = unique.size > MAX_PICKED)
         }
+
 }
 
 /** Exact-byte verification before converting a selected read-only image into a writable SAF document. */
@@ -47,11 +54,15 @@ object GalleryOriginalResolver {
     suspend fun link(context: Context, sourceTree: Uri, picked: List<PhotoItem>): Result =
         withContext(Dispatchers.IO) {
             val pending = picked.filterNot { it.moved }
-            val candidates = FolderScanner.scan(context, sourceTree)
-            val byNameAndSize = candidates.groupBy { key(it.name, it.bytes) }
+            val batch = FolderScanner.scan(context, sourceTree)
+            require(!batch.limitReached && !batch.depthLimitReached && batch.unreadableFolders == 0) {
+                "Choose a smaller, fully accessible folder so matching originals can be verified without ambiguity."
+            }
+            val byNameAndSize = batch.photos.groupBy { key(it.name, it.bytes) }
             val resolver = context.contentResolver
             val links = mutableMapOf<Uri, PhotoSource>()
             val used = mutableSetOf<Uri>()
+            val buffer = ByteArray(64 * 1024)
             for (item in pending) {
                 coroutineContext.ensureActive()
                 val matches = byNameAndSize[key(item.source.name, item.source.bytes)]
@@ -59,8 +70,8 @@ object GalleryOriginalResolver {
                 // Ambiguous duplicate names/files are deliberately skipped rather than risking a wrong move.
                 if (matches.size != 1 || item.source.bytes <= 0) continue
                 val original = matches.single()
-                val galleryHash = sha256(resolver, item.originUri) ?: continue
-                val fileHash = sha256(resolver, original.uri) ?: continue
+                val galleryHash = sha256(resolver, item.originUri, buffer) ?: continue
+                val fileHash = sha256(resolver, original.uri, buffer) ?: continue
                 if (!galleryHash.contentEquals(fileHash)) continue
                 links[item.originUri] = original
                 used += original.uri
@@ -70,16 +81,16 @@ object GalleryOriginalResolver {
 
     private fun key(name: String, size: Long) = name.lowercase(java.util.Locale.ROOT) to size
 
-    private fun sha256(resolver: ContentResolver, uri: Uri): ByteArray? = try {
+    private suspend fun sha256(resolver: ContentResolver, uri: Uri, buffer: ByteArray): ByteArray? = try {
         val digest = MessageDigest.getInstance("SHA-256")
         resolver.openInputStream(uri)?.use { stream ->
-            val buffer = ByteArray(64 * 1024)
             while (true) {
+                coroutineContext.ensureActive()
                 val n = stream.read(buffer)
                 if (n == -1) break
                 digest.update(buffer, 0, n)
             }
             digest.digest()
         }
-    } catch (_: Exception) { null }
+    } catch (cancel: CancellationException) { throw cancel } catch (_: Exception) { null }
 }

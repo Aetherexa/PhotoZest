@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -373,9 +374,10 @@ private fun photoCount(count: Int) = if (count == 1) "1 photo" else "$count phot
 @Composable
 private fun FaceCover(uri: Uri?, region: FaceRegion) {
     val resolver = LocalContext.current.contentResolver
-    val bitmap by produceState<Bitmap?>(null, uri) {
-        value = null
-        value = uri?.let { Thumbnails.get(resolver, it) }
+    val bitmap by key(uri) {
+        produceState<Bitmap?>(null, uri) {
+            value = uri?.let { Thumbnails.get(resolver, it) }
+        }
     }
     Box(Modifier.size(56.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer)) {
         bitmap?.let { photo ->

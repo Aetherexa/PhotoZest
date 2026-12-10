@@ -21,6 +21,7 @@ internal data class OriginalZipPhoto(val name: String, val open: () -> InputStre
 
 /** Stream original bytes to a user-chosen document. Never modify/delete source files. */
 object ZipExporter {
+    private val compressedImageTypes = setOf("jpg", "jpeg", "png", "webp", "heic", "heif", "avif")
     private fun safeName(raw: String): String = raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
         .trim('.').take(100).ifBlank { "photo.jpg" }
     private fun csv(value: String): String = "\"" + value.replace("\"", "\"\"") + "\""
@@ -75,9 +76,12 @@ object ZipExporter {
         output: OutputStream, items: List<OriginalZipPhoto>, onProgress: suspend (Int) -> Unit
     ) {
         ZipOutputStream(output.buffered(64 * 1024)).use { zip ->
-            zip.setLevel(Deflater.BEST_SPEED)
             val buffer = ByteArray(64 * 1024)
             for ((index, item) in items.withIndex()) {
+                // JPEG, PNG, HEIC and WebP are already compressed; keep one-pass ZIP streaming
+                // without burning CPU trying to recompress them. BMP still benefits from DEFLATE.
+                val extension = item.name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+                zip.setLevel(if (extension in compressedImageTypes) Deflater.NO_COMPRESSION else Deflater.BEST_SPEED)
                 zip.copyPhoto(entryName(index, item.name), item.open, buffer)
                 onProgress(index + 1)
             }

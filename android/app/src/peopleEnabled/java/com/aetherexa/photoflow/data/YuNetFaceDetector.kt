@@ -22,6 +22,8 @@ internal class YuNetFaceDetector(assets: AssetManager) : AutoCloseable {
     private val input = FaceModelInput(MAX_SIDE)
     private val session = openFaceSession(environment, assets, "yunet.onnx")
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // The model runs serially. Reconfigure the same allocation for rectangular windows.
+    private val scratch = Bitmap.createBitmap(MAX_SIDE, MAX_SIDE, Bitmap.Config.ARGB_8888)
 
     fun detect(image: Bitmap, window: DetectionWindow): List<DetectedFace> {
         val scale = (MAX_SIDE.toFloat() / maxOf(window.width, window.height)).coerceAtMost(2f)
@@ -29,15 +31,12 @@ internal class YuNetFaceDetector(assets: AssetManager) : AutoCloseable {
         val contentHeight = (window.height * scale).roundToInt().coerceAtLeast(1)
         val paddedWidth = (contentWidth + 31) / 32 * 32
         val paddedHeight = (contentHeight + 31) / 32 * 32
-        val bitmap = Bitmap.createBitmap(paddedWidth, paddedHeight, Bitmap.Config.ARGB_8888)
-        val dim = try {
-            Canvas(bitmap).drawBitmap(image,
-                Rect(window.left, window.top, window.left + window.width, window.top + window.height),
-                RectF(0f, 0f, contentWidth.toFloat(), contentHeight.toFloat()), paint)
-            input.read(bitmap, contentWidth, contentHeight) < DIM_IMAGE_MEAN
-        } finally {
-            bitmap.recycle()
-        }
+        scratch.reconfigure(paddedWidth, paddedHeight, Bitmap.Config.ARGB_8888)
+        scratch.eraseColor(0)
+        Canvas(scratch).drawBitmap(image,
+            Rect(window.left, window.top, window.left + window.width, window.top + window.height),
+            RectF(0f, 0f, contentWidth.toFloat(), contentHeight.toFloat()), paint)
+        val dim = input.read(scratch, contentWidth, contentHeight) < DIM_IMAGE_MEAN
         val scaleX = contentWidth.toFloat() / window.width
         val scaleY = contentHeight.toFloat() / window.height
         // YuNet takes BGR values in [0, 255]. The 2026 model supports rectangular input.
@@ -94,7 +93,13 @@ internal class YuNetFaceDetector(assets: AssetManager) : AutoCloseable {
         }
     }
 
-    override fun close() = session.close()
+    override fun close() {
+        try {
+            session.close()
+        } finally {
+            scratch.recycle()
+        }
+    }
 
     private companion object {
         const val MAX_SIDE = 640

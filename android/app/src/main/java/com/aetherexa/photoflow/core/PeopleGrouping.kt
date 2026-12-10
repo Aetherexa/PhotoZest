@@ -42,7 +42,8 @@ internal class PeopleGrouper {
         val anchors = mutableListOf<Sample>()
     }
 
-    private val samplesByPhoto = LinkedHashMap<String, List<Sample>>()
+    private data class PhotoSamples(val samples: List<Sample>, val averageQuality: Double)
+    private val samplesByPhoto = LinkedHashMap<String, PhotoSamples>()
 
     fun addPhoto(photoId: String, faces: List<FaceCandidate>) {
         val examples = faces.mapNotNull { face ->
@@ -50,23 +51,26 @@ internal class PeopleGrouper {
             if (vector == null || !face.quality.isFinite()) null
             else Sample(face.region, vector, face.quality.coerceIn(0f, 1f))
         }
-        if (examples.isNotEmpty()) samplesByPhoto[photoId] = examples
+        if (examples.isNotEmpty()) {
+            samplesByPhoto[photoId] = PhotoSamples(
+                examples, examples.sumOf { it.quality.toDouble() } / examples.size
+            )
+        }
     }
 
     fun groups(checkActive: () -> Unit = {}): List<PersonGroup> {
         val clusters = mutableListOf<Cluster>()
         // Establish identities from clearer photos before attaching distant or dim faces.
         val ordered = samplesByPhoto.entries.sortedWith(
-            compareByDescending<Map.Entry<String, List<Sample>>> { photo ->
-                photo.value.sumOf { it.quality.toDouble() } / photo.value.size
-            }.thenByDescending { it.value.size }.thenBy { it.key }
+            compareByDescending<Map.Entry<String, PhotoSamples>> { it.value.averageQuality }
+                .thenByDescending { it.value.samples.size }.thenBy { it.key }
         )
-        for ((photoId, faces) in ordered) {
+        for ((photoId, photo) in ordered) {
             checkActive()
             // Evaluate a photo together so two of its faces cannot claim the same person group.
-            val proposals = faces.sortedByDescending { it.quality }.map { sample ->
+            val proposals = photo.samples.sortedByDescending { it.quality }.map { sample ->
                 checkActive()
-                bestMatch(sample, clusters)
+                bestMatch(sample, clusters, checkActive)
             }
             val contenders = proposals.filter { it.cluster != null }.groupBy { it.cluster }
             for (proposal in proposals) {
@@ -84,12 +88,14 @@ internal class PeopleGrouper {
             .mapIndexed { index, cluster -> PersonGroup(index + 1, cluster.photos.toMap()) }
     }
 
-    private fun bestMatch(sample: Sample, clusters: List<Cluster>): Proposal {
+    private fun bestMatch(sample: Sample, clusters: List<Cluster>, checkActive: () -> Unit): Proposal {
         var best: Cluster? = null
         var bestScore = -1f
         var runnerUp = -1f
         var eligible = false
-        for (cluster in clusters) {
+        for ((index, cluster) in clusters.withIndex()) {
+            // Check within very large identity sets, not just between whole photos.
+            if (index and 63 == 0) checkActive()
             var strongest = -1f
             var second = -1f
             var weakest = 1f

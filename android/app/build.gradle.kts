@@ -15,6 +15,10 @@ val peopleGrouping = providers.fileContents(
     flag.groupValues[1].toBooleanStrict()
 }.get()
 
+// Opt-in local side-by-side preview for a fresh debug signing key.
+val performancePreview = providers.gradleProperty("performancePreview")
+    .map(String::toBooleanStrict).orElse(false).get()
+
 android {
     namespace = "com.aetherexa.photoflow"
     compileSdk = 36
@@ -41,8 +45,10 @@ android {
     buildTypes {
         debug {
             if (peopleGrouping) {
-                applicationIdSuffix = ".peoplepreview"
-                manifestPlaceholders["appLabel"] = "@string/app_name_preview"
+                applicationIdSuffix = if (performancePreview) ".perfpreview" else ".peoplepreview"
+                manifestPlaceholders["appLabel"] = if (performancePreview)
+                    "@string/app_name_performance_preview" else "@string/app_name_preview"
+                if (performancePreview) versionNameSuffix = "-performance-preview"
             }
             isMinifyEnabled = true
             isShrinkResources = true

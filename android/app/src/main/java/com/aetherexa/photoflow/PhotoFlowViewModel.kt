@@ -1,21 +1,26 @@
 package com.aetherexa.photoflow
 
 import android.app.Application
+import android.app.ActivityManager
+import android.os.SystemClock
 import android.content.Context
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.aetherexa.photoflow.core.Category
 import com.aetherexa.photoflow.core.PhotoZestFeatureFlags
-import com.aetherexa.photoflow.core.CategoryEngine
+import com.aetherexa.photoflow.core.DuplicateIndex
+import com.aetherexa.photoflow.core.DuplicateSignature
+import com.aetherexa.photoflow.core.ScanCadence
+import com.aetherexa.photoflow.core.ScanMemoryPolicy
 import com.aetherexa.photoflow.core.PeopleGrouper
 import com.aetherexa.photoflow.core.PersonGroup
 import com.aetherexa.photoflow.core.SmartTag
-import com.aetherexa.photoflow.core.ScreenshotSignals
 import com.aetherexa.photoflow.data.FolderScanner
 import com.aetherexa.photoflow.data.PhotoItem
 import com.aetherexa.photoflow.data.VisionAnalyzer
@@ -24,6 +29,9 @@ import com.aetherexa.photoflow.data.LocalTagEdits
 import com.aetherexa.photoflow.data.GallerySelection
 import com.aetherexa.photoflow.data.GalleryOriginalResolver
 import com.aetherexa.photoflow.data.PhotoSource
+import com.aetherexa.photoflow.data.SourceBatch
+import com.aetherexa.photoflow.data.InlinePeopleScan
+import com.aetherexa.photoflow.data.Thumbnails
 import com.aetherexa.photoflow.data.FolderLayout
 import com.aetherexa.photoflow.data.ZipExporter
 import com.aetherexa.photoflow.data.openPeopleAnalyzer
@@ -57,6 +65,8 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
     val photos = mutableStateListOf<PhotoItem>()
         // Exposes categories and tags with observable replacement updates, not mutable item internals.
 
+    var importRevision by mutableStateOf(0)
+        private set
     var phase by mutableStateOf(WorkflowPhase.IDLE)
         private set
     var selectedFolder by mutableStateOf("No folder selected")
@@ -79,6 +89,8 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
         private set
     var sourceUri by mutableStateOf<Uri?>(null)
         private set
+    var moveTotal by mutableStateOf(0)
+        private set
     var movedCount by mutableStateOf(0)
         private set
     var moveFailures by mutableStateOf<List<String>>(emptyList())
@@ -97,9 +109,11 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
     private var task: Job? = null
     private var peopleTask: Job? = null
     private val manualEdits = LocalTagEdits(app)
+    private val memory = app.getSystemService(ActivityManager::class.java)
 
-    val isBusy get() = phase in setOf(WorkflowPhase.SCANNING, WorkflowPhase.ANALYZING,
-        WorkflowPhase.LINKING, WorkflowPhase.MOVING) || peopleScan is PeopleScan.Running ||
+    val isSorting get() = phase == WorkflowPhase.SCANNING || phase == WorkflowPhase.ANALYZING
+    val isBusy get() = isSorting || phase == WorkflowPhase.LINKING ||
+        phase == WorkflowPhase.MOVING || peopleScan is PeopleScan.Running ||
         pendingPeopleExport != null || peopleExport is PeopleExport.Saving
 
     fun scan(uri: Uri, folderName: String) = startScan(folderName, uri, InputKind.FOLDER) {
@@ -111,94 +125,177 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     private fun startScan(folderName: String, treeUri: Uri?, kind: InputKind,
-                          gather: suspend () -> List<PhotoSource>) {
+                          gather: suspend () -> SourceBatch) {
         if (isBusy) return
         task?.cancel()
+        // Snapshot feature switches at the start; the whole import uses consistent settings.
+        val detectPeople = autoGroupPeople
+        val inlinePeople = ScanMemoryPolicy.shareDecode(detectPeople,
+            memory?.isLowRamDevice ?: true, memory?.memoryClass ?: 0)
+        val useAI = useOnDeviceAI && PhotoZestFeatureFlags.onDeviceRecognition
+        val useOCR = useScreenshotOCR && PhotoZestFeatureFlags.screenshotOcr
         task = viewModelScope.launch {
-            selectedFolder = folderName
-            sourceUri = treeUri
-            inputKind = kind
-            linkedOriginals = 0
-            unmatchedOriginals = 0
-            movedCount = 0
-            moveFailures = emptyList()
-            outputFolder = null
-            peopleScan = PeopleScan.Idle
-            peopleExport = PeopleExport.Idle
-            photos.clear()
-            processedCount = 0
-            selectedCount = 0
-            failedCount = 0
-            phase = WorkflowPhase.SCANNING
-            message = if (kind == InputKind.GALLERY)
-                "Reading the photos you selected…" else "Reading the selected folder…"
+            Thumbnails.clear()
+            Snapshot.withMutableSnapshot {
+                importRevision++
+                selectedFolder = folderName
+                sourceUri = treeUri
+                inputKind = kind
+                linkedOriginals = 0
+                unmatchedOriginals = 0
+                movedCount = 0
+                moveTotal = 0
+                moveFailures = emptyList()
+                outputFolder = null
+                peopleScan = PeopleScan.Idle
+                peopleExport = PeopleExport.Idle
+                photos.clear()
+                processedCount = 0
+                selectedCount = 0
+                failedCount = 0
+                phase = WorkflowPhase.SCANNING
+                message = if (kind == InputKind.GALLERY)
+                    "Reading the photos you selected…" else "Reading the selected folder…"
+            }
             try {
-                val sources = gather()
+                val batch = gather()
+                val sources = batch.photos
+                val notices = buildList {
+                    if (batch.limitReached) add(if (kind == InputKind.GALLERY)
+                        "Only the first ${GallerySelection.MAX_PICKED} selected photos were imported."
+                        else "The ${FolderScanner.MAX_PHOTOS}-photo folder limit was reached; more photos may remain.")
+                    if (batch.depthLimitReached) add("Some deeply nested folders were not scanned.")
+                    if (batch.unreadableFolders > 0) add("${batch.unreadableFolders} folders couldn't be opened.")
+                }.joinToString(" ")
                 selectedCount = sources.size
                 if (sources.isEmpty()) {
                     phase = WorkflowPhase.READY
-                    message = "No supported images were selected."
+                    message = listOf("No supported images were selected.", notices)
+                        .filter { it.isNotBlank() }.joinToString(" ")
                     return@launch
                 }
                 phase = WorkflowPhase.ANALYZING
-                message = "Analyzing locally on your device"
-                VisionAnalyzer(app.contentResolver).use { analyzer ->
-                    for (source in sources) {
-                        try {
-                            val analyzed = analyzer.analyze(source, useOnDeviceAI && PhotoZestFeatureFlags.onDeviceRecognition, useScreenshotOCR && PhotoZestFeatureFlags.screenshotOcr)
-                            val edits = manualEdits.load(source, analyzed.metadata)
-                            val result = analyzed.copy(manualTags = edits.tags, manualCity = edits.city)
-                            // Mark duplicate *suggestions* only, without deleting or moving photos.
-                            val ratio = result.width.toDouble() / result.height.coerceAtLeast(1)
-                            val match = photos.indexOfFirst { existing ->
-                                when {
-                                    existing.payment != null || result.payment != null ->
-                                        existing.payment?.referenceLast4 != null &&
-                                            existing.payment.referenceLast4 == result.payment?.referenceLast4 &&
-                                            existing.payment.amountPaise == result.payment?.amountPaise &&
-                                            existing.payment.provider == result.payment?.provider
-                                    existing.category == Category.SCREENSHOTS ||
-                                        result.category == Category.SCREENSHOTS -> false
-                                    else -> existing.category == result.category &&
-                                        existing.category != Category.REVIEW &&
-                                        CategoryEngine.looksLikeDuplicate(
-                                        existing.hash, result.hash,
-                                        existing.width.toDouble() / existing.height.coerceAtLeast(1), ratio
-                                    )
-                                }
-                            }
-                            val marked = if (match < 0) result else result.copy(
-                                tags = result.tags + SmartTag.MAYBE_DUPLICATE,
-                                reason = result.reason + "; similar-looking photo"
-                            )
-                            if (match >= 0) {
-                                val existing = photos[match]
-                                photos[match] = existing.copy(tags = existing.tags + SmartTag.MAYBE_DUPLICATE)
-                            }
-                            photos.add(marked)
-                        } catch (c: CancellationException) {
-                            throw c
-                        } catch (_: Exception) {
-                            failedCount++ // Corrupt/unsupported image; never silently claim sorted.
-                        }
-                        processedCount++
-                    }
+                message = if (inlinePeople) "Sorting photos and finding people locally…"
+                    else "Analyzing locally on your device"
+                if (inlinePeople) peopleScan = PeopleScan.Running(0, sources.size)
+                val results = analyzeSources(sources, useAI, useOCR, inlinePeople)
+                Snapshot.withMutableSnapshot {
+                    peopleScan = results
+                    phase = WorkflowPhase.READY
+                    message = listOf("${photos.size} sorted • $failedCount skipped", notices,
+                        if (results is PeopleScan.Failed) "People detection couldn't finish. Retry from People." else "")
+                        .filter { it.isNotBlank() }.joinToString(" · ")
                 }
-                phase = WorkflowPhase.READY
-                message = "${photos.size} sorted • $failedCount skipped • Review your results"
-                if (autoGroupPeople) findPeople()
+                if (detectPeople && !inlinePeople) findPeople()
             } catch (_: CancellationException) {
-                phase = WorkflowPhase.IDLE
-                message = "Sorting canceled"
+                Snapshot.withMutableSnapshot {
+                    phase = if (photos.isEmpty()) WorkflowPhase.IDLE else WorkflowPhase.READY
+                    peopleScan = PeopleScan.Idle
+                    message = "Sorting canceled • ${photos.size} photos kept • $processedCount of $selectedCount checked."
+                }
             } catch (error: Exception) {
                 phase = WorkflowPhase.ERROR
+                peopleScan = PeopleScan.Idle
                 message = error.message ?: "Could not access the selected folder"
             }
         }
     }
 
+    /** Serial, bounded memory pipeline. Only small immutable result batches reach Compose. */
+    private suspend fun analyzeSources(
+        sources: List<PhotoSource>, useAI: Boolean, useOCR: Boolean, inlinePeople: Boolean
+    ): PeopleScan = withContext(Dispatchers.Default) {
+        val cadence = ScanCadence(sources.size)
+        val duplicates = DuplicateIndex()
+        val pending = mutableListOf<PhotoItem>()
+        val markDuplicates = mutableSetOf<Int>()
+        var sorted = 0
+        var completed = 0
+        var failures = 0
+        val people = if (inlinePeople)
+            InlinePeopleScan { openPeopleAnalyzer(app.contentResolver, app.assets) } else null
+
+        suspend fun publish() {
+            withContext(Dispatchers.Main.immediate) {
+                Snapshot.withMutableSnapshot {
+                    photos.addAll(pending)
+                    for (index in markDuplicates) {
+                        val previous = photos[index]
+                        if (SmartTag.MAYBE_DUPLICATE !in previous.tags) {
+                            photos[index] = previous.copy(tags = previous.tags + SmartTag.MAYBE_DUPLICATE)
+                        }
+                    }
+                    processedCount = completed
+                    failedCount = failures
+                    if (people != null) peopleScan = if (people.available)
+                        PeopleScan.Running(completed, sources.size) else PeopleScan.Failed
+                }
+                // Clearing inside the same dispatch avoids publishing a batch twice if canceled
+                // just as the return from the main dispatcher is taking place.
+                pending.clear()
+                markDuplicates.clear()
+            }
+        }
+
+        try {
+            VisionAnalyzer(app.contentResolver).use { analyzer ->
+                for (source in sources) {
+                    coroutineContext.ensureActive()
+                    try {
+                        val onImage: (suspend (android.graphics.Bitmap) -> Unit)? =
+                            people?.takeIf { it.available }?.let { session ->
+                                { bitmap -> session.add(source.uri.toString(), bitmap) }
+                            }
+                        val analyzed = analyzer.analyze(source, useAI, useOCR,
+                            warmThumbnail = sorted < 18, onDecoded = onImage)
+                        val edits = manualEdits.load(source, analyzed.metadata)
+                        val result = analyzed.copy(manualTags = edits.tags, manualCity = edits.city)
+                        val match = duplicates.add(sorted, DuplicateSignature(result.category,
+                            result.hash, result.width.toDouble() / result.height.coerceAtLeast(1), result.payment))
+                        if (match != null) markDuplicates.add(match)
+                        val indexed = if (match == null) result else result.copy(
+                            tags = result.tags + SmartTag.MAYBE_DUPLICATE,
+                            reason = result.reason + "; similar-looking photo")
+                        // Materialize local search fields on the worker rather than the first UI read.
+                        indexed.searchDocument
+                        pending.add(indexed)
+                        sorted++
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Exception) {
+                        failures++
+                    }
+                    completed++
+                    if (cadence.shouldPublish(completed, SystemClock.elapsedRealtime())) publish()
+                }
+            }
+            // Release the native model sessions before CPU-only clustering.
+            people?.close()
+            if (people == null || sorted == 0) PeopleScan.Idle
+            else if (!people.available) PeopleScan.Failed
+            else {
+                withContext(Dispatchers.Main.immediate) { message = "Matching people across photos…" }
+                try {
+                    people.finish { coroutineContext.ensureActive() }?.let {
+                        PeopleScan.Ready(it, failures)
+                    } ?: PeopleScan.Failed
+                } catch (cancel: CancellationException) {
+                    throw cancel
+                } catch (_: Exception) {
+                    PeopleScan.Failed
+                }
+            }
+        } catch (cancel: CancellationException) {
+            // Preserve every completed photo in an interrupted import.
+            withContext(NonCancellable) { publish() }
+            throw cancel
+        } finally {
+            people?.close()
+        }
+    }
+
     fun cancel() {
-        if (phase == WorkflowPhase.ANALYZING || phase == WorkflowPhase.SCANNING) {
+        if (isSorting) {
             task?.cancel()
         }
     }
@@ -219,12 +316,16 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
                 peopleScan = withContext(Dispatchers.Default) {
                     val grouper = PeopleGrouper()
                     var unreadable = 0
+                    val cadence = ScanCadence(inputs.size)
                     openPeopleAnalyzer(app.contentResolver, app.assets).use { analyzer ->
                         for ((index, photo) in inputs.withIndex()) {
+                            coroutineContext.ensureActive()
                             val faces = analyzer.readFaces(photo.source.uri)
                             if (faces == null) unreadable++ else grouper.addPhoto(photo.originUri.toString(), faces)
-                            withContext(Dispatchers.Main.immediate) {
-                                peopleScan = PeopleScan.Running(index + 1, inputs.size)
+                            if (cadence.shouldPublish(index + 1, SystemClock.elapsedRealtime())) {
+                                withContext(Dispatchers.Main.immediate) {
+                                    peopleScan = PeopleScan.Running(index + 1, inputs.size)
+                                }
                             }
                         }
                     }
@@ -241,7 +342,9 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     internal fun cancelPeopleScan() {
-        if (peopleScan is PeopleScan.Running) peopleTask?.cancel()
+        if (peopleScan is PeopleScan.Running) {
+            if (isSorting) cancel() else peopleTask?.cancel()
+        }
     }
 
     internal fun clearPeople() {
@@ -363,14 +466,16 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
             message = "Verifying gallery selections against original files…"
             try {
                 val report = GalleryOriginalResolver.link(app, tree, photos.toList())
-                for (index in photos.indices) {
-                    val original = photos[index]
-                    if (!original.moved) {
-                        val linked = report.linked[original.originUri]
-                        // Restore read-only gallery reference if a previous source folder was different.
-                        val source = linked ?: original.source.copy(
-                            uri = original.originUri, parentUri = Uri.EMPTY)
-                        photos[index] = original.copy(source = source)
+                Snapshot.withMutableSnapshot {
+                    for (index in photos.indices) {
+                        val original = photos[index]
+                        if (!original.moved) {
+                            val linked = report.linked[original.originUri]
+                            // Restore read-only gallery reference if a previous source folder was different.
+                            val source = linked ?: original.source.copy(
+                                uri = original.originUri, parentUri = Uri.EMPTY)
+                            photos[index] = original.copy(source = source)
+                        }
                     }
                 }
                 sourceUri = tree
@@ -399,28 +504,33 @@ class PhotoFlowViewModel(private val app: Application) : AndroidViewModel(app) {
         val pending = photos.filter { !it.moved && it.originUri in originals &&
             it.source.parentUri != Uri.EMPTY }
         if (pending.isEmpty()) return
+        val byOrigin = photos.withIndex().associate { it.value.originUri to it.index }
         task = viewModelScope.launch {
             processedCount = 0
             failedCount = 0
+            moveTotal = pending.size
+            movedCount = 0
             moveFailures = emptyList()
             phase = WorkflowPhase.MOVING
             message = "Moving originals into categorized folders…"
             try {
                 val report = FolderMover.move(app, rootUri, destinationUri, collectionName.ifBlank { selectedFolder }, pending, layout) { item, outcome, failure ->
                     withContext(NonCancellable + Dispatchers.Main) {
-                        val index = photos.indexOfFirst { it.originUri == item.originUri }
-                        if (outcome != null && index >= 0) {
-                            photos[index] = photos[index].copy(
-                                source = photos[index].source.copy(uri = outcome.destination, parentUri = outcome.parent),
-                                moved = true
-                            )
-                            movedCount++
+                        Snapshot.withMutableSnapshot {
+                            val index = byOrigin[item.originUri]
+                            if (outcome != null && index != null) {
+                                photos[index] = photos[index].copy(
+                                    source = photos[index].source.copy(uri = outcome.destination, parentUri = outcome.parent),
+                                    moved = true
+                                )
+                                movedCount++
+                            }
+                            if (failure != null) {
+                                moveFailures = moveFailures + failure
+                                failedCount++
+                            }
+                            processedCount++
                         }
-                        if (failure != null) {
-                            moveFailures = moveFailures + failure
-                            failedCount++
-                        }
-                        processedCount++
                     }
                 }
                 outputFolder = report.output

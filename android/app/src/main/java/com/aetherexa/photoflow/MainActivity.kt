@@ -74,10 +74,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -97,6 +99,7 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.aetherexa.photoflow.core.Category
 import com.aetherexa.photoflow.core.PhotoZestFeatureFlags
+import com.aetherexa.photoflow.core.PhotoQuery
 import com.aetherexa.photoflow.core.ResultsUiPolicy
 import com.aetherexa.photoflow.core.SmartTag
 import com.aetherexa.photoflow.core.PaymentProvider
@@ -105,6 +108,7 @@ import com.aetherexa.photoflow.core.PaymentStatus
 import com.aetherexa.photoflow.core.PaymentInsightParser
 import com.aetherexa.photoflow.data.PhotoItem
 import com.aetherexa.photoflow.data.Thumbnails
+import com.aetherexa.photoflow.data.GallerySelection
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -179,6 +183,7 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
     var showFilters by remember { mutableStateOf(false) }
     var showPeople by rememberSaveable { mutableStateOf(false) }
     val galleryScroll = rememberLazyGridState()
+    LaunchedEffect(vm.importRevision) { galleryScroll.scrollToItem(0) }
 
     fun clearFilters() {
         filter = "All"
@@ -209,7 +214,7 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
         }
     }
     val selectFromGallery = rememberLauncherForActivityResult(
-        ActivityResultContracts.PickMultipleVisualMedia(100)
+        ActivityResultContracts.PickMultipleVisualMedia(GallerySelection.MAX_PICKED)
     ) { uris -> beginGallery(uris) }
     val selectFromInstalledGallery = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -290,62 +295,58 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
     val findingPeople = vm.peopleScan is PeopleScan.Running
     val people = (vm.peopleScan as? PeopleScan.Ready)?.groups.orEmpty()
     val peopleByPhoto = remember(people) {
-        people.flatMap { person -> person.photos.keys.map { it to person } }
+        people.flatMap { person -> person.photos.keys.map { it to person.label } }
             .groupBy({ it.first }, { it.second })
     }
-    val waiting = all.filterNot { it.moved }
     val places = remember(all) { all.groupingBy { it.resolvedCity }.eachCount().toSortedMap() }
     val moments = remember(all) { all.mapNotNull { it.metadata.timeOfDay }.toSet() }
     val months = remember(all) { all.mapNotNull { it.metadata.month }.distinct().sortedDescending() }
+    val quickFilters = remember(all) { ResultsUiPolicy.categoryShortcuts(all.map { it.category }) }
     val suggestedTags = remember(all) {
         val excluded = Category.entries.map { it.display }.toSet() +
             SmartTag.entries.map { it.display }.toSet() + places.keys + moments + months
-        all.flatMap { it.searchableTags }
+        val dateTag = Regex("\\d{4}(-\\d{2}(-\\d{2})?)?")
+        all.asSequence().flatMap { it.searchableTags.asSequence() }
             .filter { it !in excluded && it != "GPS recorded" && it != "Date unknown" &&
-                !Regex("\\d{4}(-\\d{2}(-\\d{2})?)?").matches(it) }
+                !dateTag.matches(it) }
             .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(14)
     }
-    val receiptPhotos = all.filter { it.payment != null }
-    val expenses = receiptPhotos.filter { SmartTag.MAYBE_DUPLICATE !in it.tags }
-    val estimatedExpense = expenses.sumOf { it.payment?.estimatedExpensePaise ?: 0L }
-    val paymentApps = receiptPhotos.mapNotNull { it.payment?.provider }.distinct()
+    val paymentApps = remember(all) { all.mapNotNull { it.payment?.provider }.distinct() }
     val shown = remember(all, filter, placeFilter, momentFilter, monthFilter, searchText,
         selectedTags, paymentProviderFilter, paymentDirectionFilter, peopleByPhoto) {
-        val term = searchText.trim()
-        all.filter { photo ->
-            val originId = photo.originUri.toString()
-            val typeMatches = when {
-                filter == "All" -> true
-                Category.entries.any { it.display == filter } -> photo.category.display == filter
-                else -> SmartTag.entries.any { it.display == filter && it in photo.tags }
-            }
-            val placeMatches = placeFilter == "All places" || photo.resolvedCity == placeFilter
-            val momentMatches = momentFilter == "All times" || photo.metadata.timeOfDay == momentFilter
-            val monthMatches = monthFilter == "All months" || photo.metadata.month == monthFilter
-            val tagMatches = selectedTags.all { it in photo.searchableTags }
-            val textMatches = term.isEmpty() ||
-                photo.source.name.contains(term, ignoreCase = true) ||
-                photo.labels.contains(term, ignoreCase = true) ||
-                peopleByPhoto[originId].orEmpty().any { it.label.contains(term, ignoreCase = true) } ||
-                photo.searchableTags.any { it.contains(term, ignoreCase = true) }
-            val appMatches = paymentProviderFilter == null || photo.payment?.provider == paymentProviderFilter
-            val directionMatches = paymentDirectionFilter == null || photo.payment?.direction == paymentDirectionFilter
-            typeMatches && placeMatches && momentMatches && monthMatches && tagMatches &&
-                textMatches && appMatches && directionMatches
+        val category = Category.entries.firstOrNull { it.display == filter }
+        val qualityTag = SmartTag.entries.firstOrNull { it.display == filter }
+        val query = PhotoQuery(
+            category = category,
+            qualityTag = if (category == null) qualityTag else null,
+            city = placeFilter.takeUnless { it == "All places" },
+            timeOfDay = momentFilter.takeUnless { it == "All times" },
+            month = monthFilter.takeUnless { it == "All months" },
+            requiredTags = selectedTags,
+            provider = paymentProviderFilter,
+            direction = paymentDirectionFilter,
+            text = searchText
+        )
+        if (filter != "All" && category == null && qualityTag == null) emptyList()
+        else all.filter { photo ->
+            photo.searchDocument.matches(query,
+                if (query.term.isEmpty()) emptyList() else peopleByPhoto[photo.originUri.toString()].orEmpty())
         }
     }
+    val groupedResults = remember(shown) {
+        shown.sortedWith(compareByDescending<PhotoItem> { it.metadata.date ?: "" }
+            .thenBy { it.source.name }).groupBy { it.metadata.month ?: "Unknown date" }
+    }
     // Action targets must always be explicitly selected; filtering alone never selects files.
-    val actionPhotos = if (!ResultsUiPolicy.canActOnSelection(selectionMode, photoSelection.isNotEmpty())) emptyList()
+    val actionPhotos = remember(shown, selectionMode, photoSelection) {
+        if (!ResultsUiPolicy.canActOnSelection(selectionMode, photoSelection.isNotEmpty())) emptyList()
         else shown.filter { it.originUri in photoSelection }
-    val actionable = actionPhotos.filterNot { it.moved }
-    val verifiedForMove = actionable.filter { it.source.parentUri != Uri.EMPTY }
+    }
+    val actionable = remember(actionPhotos) { actionPhotos.filterNot { it.moved } }
+    val verifiedForMove = remember(actionable) { actionable.filter { it.source.parentUri != Uri.EMPTY } }
     val unverifiedForMove = actionable.size - verifiedForMove.size
-    val flagged = all.count { SmartTag.MAYBE_BLURRED in it.tags ||
-        SmartTag.MAYBE_DUPLICATE in it.tags || it.payment?.needsReview == true }
-    val total = if (vm.phase == WorkflowPhase.MOVING) waiting.size + vm.movedCount else vm.selectedCount
-    val progress = if (vm.phase == WorkflowPhase.MOVING) {
-        (vm.processedCount.toFloat() / (vm.processedCount + waiting.size).coerceAtLeast(1))
-    } else (vm.processedCount.toFloat() / total.coerceAtLeast(1))
+    val total = if (vm.phase == WorkflowPhase.MOVING) vm.moveTotal else vm.selectedCount
+    val progress = vm.processedCount.toFloat() / total.coerceAtLeast(1)
     val animatedProgress by animateFloatAsState(progress.coerceIn(0f, 1f), label = "progress")
 
     Scaffold(
@@ -519,13 +520,9 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                         }
                     }
                 }
-                if (vm.phase == WorkflowPhase.ERROR || vm.isBusy) {
+                if (vm.phase != WorkflowPhase.IDLE || vm.message != "Choose a trip folder to begin") {
                     item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column(Modifier.fillMaxWidth().padding(8.dp)) {
-                            Text(vm.message, fontSize = 12.sp, color = Muted)
-                            if (vm.isBusy) LinearProgressIndicator(progress = { animatedProgress },
-                                modifier = Modifier.fillMaxWidth(), color = Lavender)
-                        }
+                        ScanStatus(vm, total, animatedProgress, Modifier.padding(8.dp))
                     }
                 }
             }
@@ -548,21 +545,8 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                         }
                     }
                 }
-                if ((vm.isBusy && !findingPeople) || vm.moveFailures.isNotEmpty() || vm.movedCount > 0) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)) {
-                            Text(vm.message, fontSize = 12.sp, color = Muted)
-                            if (vm.isBusy && !findingPeople) {
-                                Spacer(Modifier.height(6.dp))
-                                LinearProgressIndicator(progress = { animatedProgress },
-                                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
-                                    color = Lavender, trackColor = LightLavender)
-                            }
-                            if (vm.moveFailures.isNotEmpty())
-                                Text("${vm.moveFailures.size} photos could not be moved; originals are unchanged.",
-                                    fontSize = 12.sp, color = Color(0xFFB04B16))
-                        }
-                    }
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    ScanStatus(vm, total, animatedProgress, Modifier.padding(horizontal = 12.dp, vertical = 5.dp))
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     OutlinedTextField(
@@ -583,7 +567,6 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                     )
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    val quickFilters = ResultsUiPolicy.categoryShortcuts(all.map { it.category })
                     LazyRow(contentPadding = PaddingValues(horizontal = 10.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
@@ -633,8 +616,12 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                                 color = Lavender, fontSize = 12.sp) }
                         }
                         if (PhotoZestFeatureFlags.peopleGrouping && !selectionMode) {
-                            TextButton(onClick = { showPeople = true }) {
-                                Text(if (findingPeople) "Finding people…" else "People", color = Lavender)
+                            TextButton(onClick = { showPeople = true }, enabled = !vm.isSorting) {
+                                Text(when {
+                                    findingPeople -> "Finding people…"
+                                    vm.peopleScan is PeopleScan.Failed -> "Retry People"
+                                    else -> "People"
+                                }, color = Lavender)
                             }
                         }
                         TextButton(onClick = {
@@ -645,14 +632,12 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                     }
                 }
                 // Month dividers retain chronology without putting EXIF text under every photo.
-                val groupedResults = shown.sortedWith(compareByDescending<PhotoItem> { it.metadata.date ?: "" }
-                    .thenBy { it.source.name }).groupBy { it.metadata.month ?: "Unknown date" }
                 groupedResults.forEach { (month, group) ->
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Text(prettyMonth(month), fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                             color = Muted, modifier = Modifier.padding(start = 13.dp, top = 11.dp, bottom = 5.dp))
                     }
-                    items(group, key = { it.source.uri.toString() }) { photo ->
+                    items(group, key = { "${vm.importRevision}:${it.originUri}" }) { photo ->
                         PhotoTile(photo = photo,
                             isSelecting = selectionMode,
                             isSelected = photo.originUri in photoSelection,
@@ -772,7 +757,7 @@ private fun PhotoFlowScreen(vm: PhotoFlowViewModel = viewModel()) {
                         }
                     }
                 }
-                if (receiptPhotos.isNotEmpty()) {
+                if (paymentApps.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     Text("Payments", fontSize = 14.sp, color = Ink, fontWeight = FontWeight.Bold)
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -937,10 +922,53 @@ private fun MetricBox(label: String, value: String, modifier: Modifier = Modifie
 }
 
 @Composable
+private fun ScanStatus(vm: PhotoFlowViewModel, total: Int, progress: Float, modifier: Modifier = Modifier) {
+    val people = vm.peopleScan as? PeopleScan.Running
+    val separatePeopleScan = people != null && !vm.isSorting
+    Column(Modifier.fillMaxWidth().then(modifier)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val status = if (separatePeopleScan) {
+                if (people!!.completed == people.total) "Matching people across photos…"
+                else "Finding people · ${people.completed} of ${people.total} photos"
+            } else if ((vm.isSorting || vm.phase == WorkflowPhase.MOVING) && total > 0) {
+                "${vm.message} · ${vm.processedCount} of $total"
+            } else vm.message
+            Text(status, modifier = Modifier.weight(1f), fontSize = 12.sp, color = Muted)
+            if (vm.isSorting || separatePeopleScan) {
+                TextButton(onClick = {
+                    if (vm.isSorting) vm.cancel() else vm.cancelPeopleScan()
+                }) { Text("Cancel", fontSize = 12.sp, color = Lavender) }
+            }
+        }
+        if (vm.isBusy && (vm.isSorting || separatePeopleScan || vm.phase == WorkflowPhase.MOVING ||
+                vm.phase == WorkflowPhase.LINKING)) {
+            Spacer(Modifier.height(6.dp))
+            if (total == 0 || vm.phase == WorkflowPhase.LINKING) {
+                LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    color = Lavender, trackColor = LightLavender)
+            } else {
+                val value = if (separatePeopleScan) people!!.completed.toFloat() / people.total.coerceAtLeast(1)
+                    else progress
+                LinearProgressIndicator(progress = { value.coerceIn(0f, 1f) },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
+                    color = Lavender, trackColor = LightLavender)
+            }
+        }
+        if (vm.moveFailures.isNotEmpty()) {
+            Text("${vm.moveFailures.size} photos could not be moved; originals remain at their source locations.",
+                fontSize = 12.sp, color = Color(0xFFB04B16))
+        }
+    }
+}
+
+@Composable
 internal fun PhotoThumbnail(uri: Uri, modifier: Modifier = Modifier) {
     val resolver = LocalContext.current.contentResolver
-    val bitmap by produceState<android.graphics.Bitmap?>(initialValue = null, key1 = uri) {
-        value = Thumbnails.get(resolver, uri)
+    // A recycled grid slot must not display a different photo while its new URI loads.
+    val bitmap by key(uri) {
+        produceState<android.graphics.Bitmap?>(initialValue = null, key1 = uri) {
+            value = Thumbnails.get(resolver, uri)
+        }
     }
     if (bitmap == null) {
         Box(modifier.background(LightLavender), contentAlignment = Alignment.Center) {

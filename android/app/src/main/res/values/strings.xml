@@ -1,4 +1,5 @@
 <resources>
     <string name="app_name">PhotoZest</string>
     <string name="app_name_preview">PhotoZest People Preview</string>
+    <string name="app_name_performance_preview">PhotoZest Performance Preview</string>
 </resources>
