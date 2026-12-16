@@ -7,8 +7,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -19,7 +17,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,16 +36,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aetherexa.photoflow.core.Category
-import com.aetherexa.photoflow.core.PhotoQuery
 import com.aetherexa.photoflow.core.PhotoZestFeatureFlags
-import com.aetherexa.photoflow.core.PhotoTagEngine
 import com.aetherexa.photoflow.data.LibraryMedia
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.withContext
 import java.time.LocalDate
-import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -402,98 +392,6 @@ internal fun GalleryCollectionsTab(vm: LibraryViewModel, onOpen: (String) -> Uni
         items(smart, key = { "category:${it.key.name}" }) { album ->
             CollectionTile(album.key.display, album.value.size, album.value.first(), GalleryGlyph.PHOTOS) {
                 onOpen("category:${album.key.name}")
-            }
-        }
-    }
-}
-
-@Composable
-internal fun GallerySearchTab(vm: LibraryViewModel, selected: Set<String>, onSelect: (LibraryMedia) -> Unit,
-                              onOpen: (LibraryMedia, List<LibraryMedia>) -> Unit) {
-    var text by rememberSaveable { mutableStateOf("") }
-    var category by rememberSaveable { mutableStateOf<Category?>(null) }
-    var personId by rememberSaveable { mutableStateOf<Int?>(null) }
-    var month by rememberSaveable { mutableStateOf<String?>(null) }
-    var showFilters by rememberSaveable { mutableStateOf(false) }
-    val query = remember(text, category, month) { PhotoQuery(category = category, month = month, text = text) }
-    val active = text.isNotBlank() || category != null || personId != null || month != null
-    val people = vm.people
-    val library = vm.media
-    val revision = vm.revision
-    var results by remember(query, personId, revision, people, library) { mutableStateOf<List<LibraryMedia>>(emptyList()) }
-    var searching by remember(query, personId, revision, people, library) { mutableStateOf(active) }
-    LaunchedEffect(query, personId, revision, people, library) {
-        if (!active) return@LaunchedEffect
-        val catalog = vm.entries.toMap()
-        delay(90)
-        results = withContext(Dispatchers.Default) {
-            val membership = personId?.let { id -> people.firstOrNull { it.id == id }?.photos?.keys.orEmpty() }
-            val names = HashMap<String, MutableList<String>>()
-            if (query.term.isNotEmpty()) people.forEach { person ->
-                person.photos.keys.forEach { id -> names.getOrPut(id) { mutableListOf() }.add(person.label) }
-            }
-            library.filter { media ->
-                ensureActive()
-                val entry = catalog[media.id]
-                (membership == null || media.id in membership) &&
-                    (query.category == null || entry?.analysis != null) &&
-                    (entry?.photo ?: media.placeholder()).searchDocument.matches(query, names[media.id].orEmpty())
-            }
-        }
-        searching = false
-    }
-    val months = remember(library) { library.mapNotNull { it.capturedAt?.take(7) }.distinct().take(18) }
-    Column(Modifier.fillMaxSize()) {
-        Column(Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text("Find a memory", color = GalleryInk, fontSize = 25.sp, fontWeight = FontWeight.Bold)
-            OutlinedTextField(text, { text = it.take(100) }, modifier = Modifier.fillMaxWidth(), singleLine = true,
-                leadingIcon = { GalleryIcon(GalleryGlyph.SEARCH, GalleryAccent) },
-                trailingIcon = { if (text.isNotEmpty()) IconButton(onClick = { text = "" }) { GalleryIcon(GalleryGlyph.CLOSE, GalleryMuted) } },
-                placeholder = { Text("Name, place, tag or filename…", fontSize = 13.sp) },
-                shape = RoundedCornerShape(17.dp),
-                colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color.White, focusedContainerColor = Color.White))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Private on-device search", color = GalleryMuted, fontSize = 11.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { showFilters = !showFilters }) { Text(if (showFilters) "Hide filters" else "Filters") }
-                if (active) TextButton(onClick = { text = ""; category = null; personId = null; month = null }) { Text("Clear") }
-            }
-            if (showFilters || !active) {
-                if (people.isNotEmpty()) {
-                    Text("People", color = GalleryMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(people.take(20), key = { it.id }) { person ->
-                            FilterChip(person.id == personId, { personId = if (person.id == personId) null else person.id },
-                                label = { Text(person.label, maxLines = 1) })
-                        }
-                    }
-                }
-                Text("Categories", color = GalleryMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(Category.entries.filter { it != Category.REVIEW }) { type ->
-                        FilterChip(type == category, { category = if (category == type) null else type },
-                            label = { Text(type.display) })
-                    }
-                }
-                if (months.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(months) { value ->
-                        FilterChip(value == month, { month = if (value == month) null else value },
-                            label = { Text(runCatching { YearMonth.parse(value).format(DateTimeFormatter.ofPattern("MMM yyyy")) }.getOrDefault(value)) })
-                    }
-                }
-            }
-        }
-        if (active) {
-            Text(if (searching) "Searching…" else "${results.size} photos", Modifier.padding(horizontal = 18.dp, vertical = 3.dp),
-                color = GalleryMuted, fontSize = 12.sp)
-            GalleryPhotoGrid(results, selected, { onOpen(it, results) }, onSelect, false,
-                if (searching) "Searching your library…" else "No photos match these filters.",
-                Modifier.weight(1f))
-        } else Box(Modifier.fillMaxSize().padding(22.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                GalleryIcon(GalleryGlyph.SEARCH, GalleryAccent, 35.dp)
-                Text("Search by a name, album, month or scene", textAlign = TextAlign.Center, fontWeight = FontWeight.SemiBold, color = GalleryInk)
-                Text("Smart results improve as your private catalog is indexed.", textAlign = TextAlign.Center, color = GalleryMuted, fontSize = 12.sp)
             }
         }
     }

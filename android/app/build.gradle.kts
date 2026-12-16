@@ -27,6 +27,10 @@ val libraryGallery = providers.fileContents(
 val performancePreview = providers.gradleProperty("performancePreview")
     .map(String::toBooleanStrict).orElse(false).get()
 
+// A separate debug install is useful when the previous preview's signing key is unavailable.
+val searchPreview = providers.gradleProperty("searchPreview")
+    .map(String::toBooleanStrict).orElse(false).get()
+
 android {
     namespace = "com.aetherexa.photoflow"
     compileSdk = 36
@@ -53,9 +57,10 @@ android {
     buildTypes {
         debug {
             if (libraryGallery) {
-                applicationIdSuffix = ".gallerypreview"
-                manifestPlaceholders["appLabel"] = "@string/app_name_gallery_preview"
-                versionNameSuffix = "-gallery-preview"
+                applicationIdSuffix = if (searchPreview) ".searchpreview" else ".gallerypreview"
+                manifestPlaceholders["appLabel"] = if (searchPreview)
+                    "@string/app_name_search_preview" else "@string/app_name_gallery_preview"
+                versionNameSuffix = if (searchPreview) "-search-preview" else "-gallery-preview"
             } else if (peopleGrouping) {
                 applicationIdSuffix = if (performancePreview) ".perfpreview" else ".peoplepreview"
                 manifestPlaceholders["appLabel"] = if (performancePreview)
@@ -80,6 +85,7 @@ android {
     buildFeatures { compose = true }
     sourceSets.getByName("main") {
         java.srcDir(if (peopleGrouping) "src/peopleEnabled/java" else "src/peopleDisabled/java")
+        java.srcDir(if (libraryGallery) "src/galleryEnabled/java" else "src/galleryDisabled/java")
         if (peopleGrouping) assets.srcDir("src/peopleEnabled/assets")
     }
     if (libraryGallery) {
@@ -113,6 +119,7 @@ dependencies {
     implementation("com.google.mlkit:face-detection:16.1.7")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     if (peopleGrouping) implementation("com.microsoft.onnxruntime:onnxruntime-android:1.27.0")
+    if (libraryGallery) implementation("com.google.mlkit:genai-prompt:1.0.0")
     testImplementation("junit:junit:4.13.2")
     // UI tooling is IDE-only and not required inside the installed APK.
 }

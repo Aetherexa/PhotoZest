@@ -3,4 +3,5 @@
     <string name="app_name_preview">PhotoZest People Preview</string>
     <string name="app_name_performance_preview">PhotoZest Performance Preview</string>
     <string name="app_name_gallery_preview">PhotoZest Gallery Preview</string>
+    <string name="app_name_search_preview">PhotoZest Search Preview</string>
 </resources>
