@@ -2,6 +2,8 @@
 
 **Your photos. Your way.** Privacy-first photo organization by Aetherexa for **Android, iOS and Web**.
 
+See **[Android gallery-first preview](docs/ANDROID_GALLERY.md)** for the local library, People persistence, permissions and search architecture.
+
 ## Independently deployed applications
 
 | Application | Directory | CI/release workflow | Production profile |

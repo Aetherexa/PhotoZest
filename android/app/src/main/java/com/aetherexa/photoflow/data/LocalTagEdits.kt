@@ -15,7 +15,14 @@ class LocalTagEdits(context: Context) {
         // Filename + byte size + capture timestamp survives a same-volume move where SAF URI changes.
         val identity = "${source.name}|${source.bytes}|${metadata.capturedAt.orEmpty()}"
         val digest = MessageDigest.getInstance("SHA-256").digest(identity.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) }
+        val hex = "0123456789abcdef"
+        return buildString(digest.size * 2) {
+            for (byte in digest) {
+                val value = byte.toInt() and 255
+                append(hex[value ushr 4])
+                append(hex[value and 15])
+            }
+        }
     }
 
     fun load(source: PhotoSource, metadata: PhotoMetadata): Edits {

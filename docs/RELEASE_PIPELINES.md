@@ -30,6 +30,7 @@ Each JSON has its platform, its profile, and a full list of **explicit boolean**
 | Capability | Android production | iOS production | Web production |
 | --- | --- | --- | --- |
 | On-device image recognition | Enabled | Enabled | Enabled (downloadable browser model) |
+| People face grouping | Disabled pending device and match-quality testing | N/A | N/A |
 | Screenshot/payment OCR | Disabled pending QA | Not integrated | Disabled pending QA |
 | Existing originals moved into real folders | Disabled pending real-device QA | Not supported | Not supported |
 | iOS authorized Photos library scan | N/A | Enabled | N/A |

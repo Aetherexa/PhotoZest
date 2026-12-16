@@ -5,6 +5,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.aetherexa.photoflow.core.Category
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -83,7 +84,7 @@ object FolderMover {
             coroutineContext.ensureActive()
             val categoryDir = if (layout == FolderLayout.CATEGORY_FOLDERS)
                 categoryDirs.getValue(item.category) else output
-            try {
+            val outcome = try {
                 // Never overwrite existing files, including two photos with the same name.
                 check(categoryDir.findFile(item.source.name) == null) {
                     "File name already exists in target folder"
@@ -91,15 +92,19 @@ object FolderMover {
                 val newUri = DocumentsContract.moveDocument(
                     resolver, item.source.uri, item.source.parentUri, categoryDir.uri
                 ) ?: error("Storage provider declined this move")
-                // The provider owns the move operation. Do not delete the source separately.
-                // If the provider returns a URI, keep it for gallery access and move accounting.
-                moved++
-                onItem(item, Moved(item.source.uri, newUri, categoryDir.uri), null)
+                Moved(item.source.uri, newUri, categoryDir.uri)
+            } catch (cancel: CancellationException) {
+                throw cancel
             } catch (error: Exception) {
                 val reason = "${item.source.name}: ${error.message ?: "Provider does not support native move"}"
                 failures.add(reason)
                 onItem(item, null, reason)
+                continue
             }
+            // Report provider-owned success exactly once. Cancellation during delivery must
+            // not turn a completed native move into a second failure callback.
+            moved++
+            onItem(item, outcome, null)
         }
         Report(output.uri, moved, failures)
     }
